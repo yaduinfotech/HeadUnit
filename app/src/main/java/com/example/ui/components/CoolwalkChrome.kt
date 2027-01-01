@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellular4Bar
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,12 +70,16 @@ import com.example.ui.CockpitTab
 import com.example.ui.theme.LocalDashboardColors
 import com.example.ui.theme.TileBlueBottom
 import com.example.ui.theme.TileBlueTop
+import com.example.ui.theme.TileIndigoBottom
+import com.example.ui.theme.TileIndigoTop
 import com.example.ui.theme.TileOrangeBottom
 import com.example.ui.theme.TileOrangeTop
 import com.example.ui.theme.TilePurpleBottom
 import com.example.ui.theme.TilePurpleTop
 import com.example.ui.theme.TileSlateBottom
 import com.example.ui.theme.TileSlateTop
+import com.example.ui.theme.TileTealBottom
+import com.example.ui.theme.TileTealTop
 import kotlinx.coroutines.delay
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -111,12 +117,16 @@ fun CoolwalkSwitch(
 fun HurLauncherHomeScreen(
     isUsbConnected: Boolean,
     isWifiConnected: Boolean,
+    isBluetoothActive: Boolean,
+    isHotspotActive: Boolean,
     isDecodingVideo: Boolean,
     nightModePreference: NightModePreference,
     onCycleNightMode: () -> Unit,
     onOpenProjection: () -> Unit,
     onOpenUsb: () -> Unit,
     onOpenWifi: () -> Unit,
+    onOpenBluetooth: () -> Unit,
+    onOpenHotspot: () -> Unit,
     onOpenSettings: () -> Unit,
     onExitApp: () -> Unit,
     modifier: Modifier = Modifier,
@@ -140,67 +150,97 @@ fun HurLauncherHomeScreen(
             },
     ) {
         val isWide = maxWidth >= 600.dp
-        val tileSize = if (isWide) 128.dp else 112.dp
+        val tileSize = if (isWide) 108.dp else 100.dp
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 24.dp),
+                .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (isWide) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(44.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    LauncherSquircleTile(
-                        label = "Projection",
-                        icon = Icons.Rounded.Navigation,
-                        topColor = TileBlueTop,
-                        bottomColor = TileBlueBottom,
-                        size = tileSize,
-                        showActiveDot = isDecodingVideo,
-                        onClick = onOpenProjection,
-                        tag = "launcher_tile_projection",
-                    )
-                    LauncherSquircleTile(
-                        label = "USB",
-                        icon = Icons.Rounded.Usb,
-                        topColor = TileOrangeTop,
-                        bottomColor = TileOrangeBottom,
-                        size = tileSize,
-                        showActiveDot = isUsbConnected,
-                        onClick = onOpenUsb,
-                        tag = "launcher_tile_usb",
-                    )
-                    LauncherSquircleTile(
-                        label = "WiFi",
-                        icon = Icons.Rounded.Wifi,
-                        topColor = TilePurpleTop,
-                        bottomColor = TilePurpleBottom,
-                        size = tileSize,
-                        showActiveDot = isWifiConnected,
-                        onClick = onOpenWifi,
-                        tag = "launcher_tile_wifi",
-                    )
-                    LauncherSquircleTile(
-                        label = "Settings",
-                        icon = Icons.Rounded.Settings,
-                        topColor = TileSlateTop,
-                        bottomColor = TileSlateBottom,
-                        size = tileSize,
-                        showActiveDot = false,
-                        onClick = onOpenSettings,
-                        tag = "launcher_tile_settings",
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(32.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LauncherSquircleTile(
+                            label = "Projection",
+                            icon = Icons.Rounded.Navigation,
+                            topColor = TileBlueTop,
+                            bottomColor = TileBlueBottom,
+                            size = tileSize,
+                            showActiveDot = isDecodingVideo,
+                            onClick = onOpenProjection,
+                            tag = "launcher_tile_projection",
+                        )
+                        LauncherSquircleTile(
+                            label = "USB",
+                            icon = Icons.Rounded.Usb,
+                            topColor = TileOrangeTop,
+                            bottomColor = TileOrangeBottom,
+                            size = tileSize,
+                            showActiveDot = isUsbConnected,
+                            onClick = onOpenUsb,
+                            tag = "launcher_tile_usb",
+                        )
+                        LauncherSquircleTile(
+                            label = "WiFi",
+                            icon = Icons.Rounded.Wifi,
+                            topColor = TilePurpleTop,
+                            bottomColor = TilePurpleBottom,
+                            size = tileSize,
+                            showActiveDot = isWifiConnected,
+                            onClick = onOpenWifi,
+                            tag = "launcher_tile_wifi",
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(32.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LauncherSquircleTile(
+                            label = "Bluetooth",
+                            icon = Icons.Rounded.Bluetooth,
+                            topColor = TileIndigoTop,
+                            bottomColor = TileIndigoBottom,
+                            size = tileSize,
+                            showActiveDot = isBluetoothActive,
+                            onClick = onOpenBluetooth,
+                            tag = "launcher_tile_bluetooth",
+                        )
+                        LauncherSquircleTile(
+                            label = "Hotspot",
+                            icon = Icons.Rounded.WifiTethering,
+                            topColor = TileTealTop,
+                            bottomColor = TileTealBottom,
+                            size = tileSize,
+                            showActiveDot = isHotspotActive,
+                            onClick = onOpenHotspot,
+                            tag = "launcher_tile_hotspot",
+                        )
+                        LauncherSquircleTile(
+                            label = "Settings",
+                            icon = Icons.Rounded.Settings,
+                            topColor = TileSlateTop,
+                            bottomColor = TileSlateBottom,
+                            size = tileSize,
+                            showActiveDot = false,
+                            onClick = onOpenSettings,
+                            tag = "launcher_tile_settings",
+                        )
+                    }
                 }
             } else {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(32.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                         LauncherSquircleTile(
                             label = "Projection",
                             icon = Icons.Rounded.Navigation,
@@ -222,7 +262,7 @@ fun HurLauncherHomeScreen(
                             tag = "launcher_tile_usb",
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                         LauncherSquircleTile(
                             label = "WiFi",
                             icon = Icons.Rounded.Wifi,
@@ -232,6 +272,28 @@ fun HurLauncherHomeScreen(
                             showActiveDot = isWifiConnected,
                             onClick = onOpenWifi,
                             tag = "launcher_tile_wifi",
+                        )
+                        LauncherSquircleTile(
+                            label = "Bluetooth",
+                            icon = Icons.Rounded.Bluetooth,
+                            topColor = TileIndigoTop,
+                            bottomColor = TileIndigoBottom,
+                            size = tileSize,
+                            showActiveDot = isBluetoothActive,
+                            onClick = onOpenBluetooth,
+                            tag = "launcher_tile_bluetooth",
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                        LauncherSquircleTile(
+                            label = "Hotspot",
+                            icon = Icons.Rounded.WifiTethering,
+                            topColor = TileTealTop,
+                            bottomColor = TileTealBottom,
+                            size = tileSize,
+                            showActiveDot = isHotspotActive,
+                            onClick = onOpenHotspot,
+                            tag = "launcher_tile_hotspot",
                         )
                         LauncherSquircleTile(
                             label = "Settings",

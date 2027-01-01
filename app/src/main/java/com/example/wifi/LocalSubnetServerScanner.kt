@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class LocalSubnetServerScanner(
     context: Context,
+    private val maxConcurrentProbes: Int = MAX_CONCURRENT_PROBES,
     private val onLog: (isError: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> },
 ) {
     private val appContext = context.applicationContext
@@ -36,6 +37,7 @@ class LocalSubnetServerScanner(
         lastSavedHost: String,
         port: Int = TcpHeadunitClient.DEFAULT_PORT,
         onServerFound: (DiscoveredHeadunitServer) -> Unit,
+        onConnectedSocket: ((DiscoveredHeadunitServer, Socket) -> Unit)? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val localIps = getActiveLocalIpv4Addresses()
         val gatewayIps = getActiveGatewayIpv4Addresses()
@@ -52,7 +54,7 @@ class LocalSubnetServerScanner(
         )
 
         val foundAny = AtomicBoolean(false)
-        val semaphore = Semaphore(MAX_CONCURRENT_PROBES)
+        val semaphore = Semaphore(maxConcurrentProbes)
 
         // Phase 1: probe priority hosts (last saved, gateway, common hotspot IPs) immediately
         if (priorityHosts.isNotEmpty()) {
@@ -63,6 +65,7 @@ class LocalSubnetServerScanner(
                 semaphore = semaphore,
                 foundAny = foundAny,
                 onServerFound = onServerFound,
+                onConnectedSocket = onConnectedSocket,
             )
         }
 
@@ -75,6 +78,7 @@ class LocalSubnetServerScanner(
                 semaphore = semaphore,
                 foundAny = foundAny,
                 onServerFound = onServerFound,
+                onConnectedSocket = onConnectedSocket,
             )
         }
 
@@ -88,6 +92,7 @@ class LocalSubnetServerScanner(
         semaphore: Semaphore,
         foundAny: AtomicBoolean,
         onServerFound: (DiscoveredHeadunitServer) -> Unit,
+        onConnectedSocket: ((DiscoveredHeadunitServer, Socket) -> Unit)?,
     ) {
         try {
             coroutineScope {
@@ -96,18 +101,25 @@ class LocalSubnetServerScanner(
                         if (foundAny.get()) return@async
                         semaphore.withPermit {
                             if (foundAny.get()) return@withPermit
-                            if (isPortOpen(host, port, timeoutMs)) {
-                                if (foundAny.compareAndSet(false, true)) {
-                                    val server = DiscoveredHeadunitServer(
-                                        serviceName = "Head Unit Server ($host)",
-                                        serviceType = "_tcp-probe.",
-                                        host = host,
-                                        port = port,
-                                    )
-                                    onLog(false, "SCAN", "Found Head Unit Server at $host:$port")
+                            val connected = openSocketOrNull(host, port, timeoutMs) ?: return@withPermit
+                            if (foundAny.compareAndSet(false, true)) {
+                                val server = DiscoveredHeadunitServer(
+                                    serviceName = "Head Unit Server ($host)",
+                                    serviceType = "_tcp-probe.",
+                                    host = host,
+                                    port = port,
+                                )
+                                onLog(false, "SCAN", "Found Head Unit Server at $host:$port")
+                                if (onConnectedSocket != null) {
                                     onServerFound(server)
-                                    this@coroutineScope.cancel()
+                                    onConnectedSocket(server, connected)
+                                } else {
+                                    runCatching { connected.close() }
+                                    onServerFound(server)
                                 }
+                                this@coroutineScope.cancel()
+                            } else {
+                                runCatching { connected.close() }
                             }
                         }
                     }
@@ -118,14 +130,15 @@ class LocalSubnetServerScanner(
         }
     }
 
-    private fun isPortOpen(host: String, port: Int, timeoutMs: Int): Boolean {
+    private fun openSocketOrNull(host: String, port: Int, timeoutMs: Int): Socket? {
+        val socket = Socket()
         return try {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), timeoutMs)
-                true
-            }
+            socket.tcpNoDelay = true
+            socket.connect(InetSocketAddress(host, port), timeoutMs)
+            socket
         } catch (_: Exception) {
-            false
+            runCatching { socket.close() }
+            null
         }
     }
 

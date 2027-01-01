@@ -1,12 +1,15 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.Surface
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -45,8 +48,11 @@ import com.example.audio.SpeedVolumeLevel
 import com.example.protocol.DriverPosition
 import com.example.protocol.FramingSessionState
 import com.example.protocol.NightModePreference
+import com.example.bluetooth.PairedBluetoothDevice
+import com.example.ui.components.BluetoothConnectionPanel
 import com.example.ui.components.CoolwalkBottomBar
 import com.example.ui.components.CoolwalkLeftRail
+import com.example.ui.components.HotspotConnectionPanel
 import com.example.ui.components.HurLauncherHomeScreen
 import com.example.ui.components.ProjectionSurfacePanel
 import com.example.ui.components.ReverseCameraOverlay
@@ -64,6 +70,8 @@ import com.example.usb.UsbConnectionState
 import com.example.video.VideoDecoderState
 import com.example.video.VideoResolution
 import com.example.wifi.DiscoveredHeadunitServer
+import com.example.wifi.HotspotServerManager
+import com.example.wifi.HotspotServerState
 import com.example.wifi.TcpConnectionState
 
 @Composable
@@ -97,6 +105,12 @@ fun OpenHeadunitScreen(
     onSelectEqPreset: (EqPreset) -> Unit,
     onSelectSpeedVolumeLevel: (SpeedVolumeLevel) -> Unit,
     onToggleBtAutoConnect: (Boolean) -> Unit,
+    onRefreshBluetoothAndHotspot: () -> Unit,
+    onConnectPairedBluetooth: (PairedBluetoothDevice) -> Unit,
+    onCancelBluetoothTrigger: () -> Unit,
+    onStartHotspot: () -> Unit,
+    onStopHotspot: () -> Unit,
+    onStartHotspotListenerOnly: () -> Unit,
     onDismissReverseCamera: () -> Unit,
     onSelectDriverPosition: (DriverPosition) -> Unit,
     onSelectNightMode: (NightModePreference) -> Unit,
@@ -110,8 +124,13 @@ fun OpenHeadunitScreen(
     onExitApp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val isUsbConnected = uiState.connectionState is UsbConnectionState.Connected
     val isWifiConnected = uiState.tcpConnectionState is TcpConnectionState.Connected
+    val isHotspotActive = uiState.hotspotServerState is HotspotServerState.Listening ||
+        uiState.hotspotServerState is HotspotServerState.ClientConnected
+    val isBluetoothActive = uiState.btWirelessState is com.example.bluetooth.BtWirelessState.WaitingForPhone ||
+        uiState.bluetoothMonitorState.connectedDeviceName != null
     val isSessionActive = uiState.framingSessionState is FramingSessionState.Active
     val isDecodingVideo = uiState.videoDecoderState is VideoDecoderState.Decoding
 
@@ -224,6 +243,34 @@ fun OpenHeadunitScreen(
         }
     }
 
+    val btWirelessPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        onRefreshPermissions()
+        onRefreshBluetoothAndHotspot()
+    }
+
+    val hotspotPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        onRefreshPermissions()
+        onRefreshBluetoothAndHotspot()
+        if (result.values.all { it }) {
+            onStartHotspot()
+        }
+    }
+
+    val requestHotspotPermissions: () -> Unit = {
+        hotspotPermLauncher.launch(HotspotServerManager.requiredHotspotPermissions(Build.VERSION.SDK_INT))
+    }
+
+    val openSystemHotspotSettings: () -> Unit = {
+        runCatching {
+            val intent = Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
     var selectedSettingsCategory by rememberSaveable { mutableStateOf(SettingsCategory.DISPLAY) }
     var compactSettingsDetailOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -252,12 +299,16 @@ fun OpenHeadunitScreen(
             HurLauncherHomeScreen(
                 isUsbConnected = isUsbConnected,
                 isWifiConnected = isWifiConnected,
+                isBluetoothActive = isBluetoothActive,
+                isHotspotActive = isHotspotActive,
                 isDecodingVideo = isDecodingVideo,
                 nightModePreference = uiState.nightModePreference,
                 onCycleNightMode = onCycleNightMode,
                 onOpenProjection = { onSelectTab(CockpitTab.PROJECTION) },
                 onOpenUsb = { onSelectTab(CockpitTab.USB) },
                 onOpenWifi = { onSelectTab(CockpitTab.WIFI) },
+                onOpenBluetooth = { onSelectTab(CockpitTab.BLUETOOTH) },
+                onOpenHotspot = { onSelectTab(CockpitTab.HOTSPOT) },
                 onOpenSettings = { onSelectTab(CockpitTab.SETTINGS) },
                 onExitApp = onExitApp,
                 modifier = Modifier
@@ -422,6 +473,21 @@ fun OpenHeadunitScreen(
                                 onCancelWifiSearch = onCancelWifiSearch,
                                 onConnectDiscoveredServer = onConnectDiscoveredServer,
                                 onDisconnectWifi = onDisconnectWifi,
+                                onRequestBluetoothPermission = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        btWirelessPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                                    } else {
+                                        onRefreshBluetoothAndHotspot()
+                                    }
+                                },
+                                onRefreshBluetooth = onRefreshBluetoothAndHotspot,
+                                onConnectPairedBluetooth = onConnectPairedBluetooth,
+                                onCancelBluetoothTrigger = onCancelBluetoothTrigger,
+                                onRequestHotspotPermission = requestHotspotPermissions,
+                                onStartHotspot = onStartHotspot,
+                                onStopHotspot = onStopHotspot,
+                                onOpenSystemHotspotSettings = openSystemHotspotSettings,
+                                onStartHotspotListenerOnly = onStartHotspotListenerOnly,
                                 onRetryProjection = onRetryProjection,
                                 onSurfaceReady = onSurfaceReady,
                                 onSurfaceDestroyed = onSurfaceDestroyed,
@@ -525,6 +591,21 @@ fun OpenHeadunitScreen(
                                 onCancelWifiSearch = onCancelWifiSearch,
                                 onConnectDiscoveredServer = onConnectDiscoveredServer,
                                 onDisconnectWifi = onDisconnectWifi,
+                                onRequestBluetoothPermission = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        btWirelessPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                                    } else {
+                                        onRefreshBluetoothAndHotspot()
+                                    }
+                                },
+                                onRefreshBluetooth = onRefreshBluetoothAndHotspot,
+                                onConnectPairedBluetooth = onConnectPairedBluetooth,
+                                onCancelBluetoothTrigger = onCancelBluetoothTrigger,
+                                onRequestHotspotPermission = requestHotspotPermissions,
+                                onStartHotspot = onStartHotspot,
+                                onStopHotspot = onStopHotspot,
+                                onOpenSystemHotspotSettings = openSystemHotspotSettings,
+                                onStartHotspotListenerOnly = onStartHotspotListenerOnly,
                                 onRetryProjection = onRetryProjection,
                                 onSurfaceReady = onSurfaceReady,
                                 onSurfaceDestroyed = onSurfaceDestroyed,
@@ -571,6 +652,15 @@ private fun SimpleTabContent(
     onCancelWifiSearch: () -> Unit,
     onConnectDiscoveredServer: (DiscoveredHeadunitServer) -> Unit,
     onDisconnectWifi: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
+    onRefreshBluetooth: () -> Unit,
+    onConnectPairedBluetooth: (PairedBluetoothDevice) -> Unit,
+    onCancelBluetoothTrigger: () -> Unit,
+    onRequestHotspotPermission: () -> Unit,
+    onStartHotspot: () -> Unit,
+    onStopHotspot: () -> Unit,
+    onOpenSystemHotspotSettings: () -> Unit,
+    onStartHotspotListenerOnly: () -> Unit,
     onRetryProjection: () -> Unit,
     onSurfaceReady: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
@@ -731,6 +821,37 @@ private fun SimpleTabContent(
                     )
                 }
             }
+        }
+
+        CockpitTab.BLUETOOTH -> {
+            val isHotspotActive = uiState.hotspotServerState is HotspotServerState.Listening ||
+                uiState.hotspotServerState is HotspotServerState.ClientConnected
+            BluetoothConnectionPanel(
+                hasPermission = uiState.bluetoothMonitorState.permissionGranted,
+                pairedDevices = uiState.pairedBluetoothDevices,
+                wirelessState = uiState.btWirelessState,
+                isHotspotActive = isHotspotActive,
+                onRequestPermission = onRequestBluetoothPermission,
+                onRefreshPaired = onRefreshBluetooth,
+                onSelectDevice = onConnectPairedBluetooth,
+                onCancelTrigger = onCancelBluetoothTrigger,
+                onOpenHotspot = { onSelectTab(CockpitTab.HOTSPOT) },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        CockpitTab.HOTSPOT -> {
+            HotspotConnectionPanel(
+                hasPermission = uiState.hasHotspotPermission,
+                hotspotState = uiState.hotspotServerState,
+                onRequestPermission = onRequestHotspotPermission,
+                onStartHotspot = onStartHotspot,
+                onStopHotspot = onStopHotspot,
+                onOpenSystemHotspotSettings = onOpenSystemHotspotSettings,
+                onStartListenerOnly = onStartHotspotListenerOnly,
+                onOpenBluetooth = { onSelectTab(CockpitTab.BLUETOOTH) },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         CockpitTab.HOME,
@@ -1001,6 +1122,12 @@ private fun OpenHeadunitLauncherPreview() {
             onSelectEqPreset = {},
             onSelectSpeedVolumeLevel = {},
             onToggleBtAutoConnect = {},
+            onRefreshBluetoothAndHotspot = {},
+            onConnectPairedBluetooth = {},
+            onCancelBluetoothTrigger = {},
+            onStartHotspot = {},
+            onStopHotspot = {},
+            onStartHotspotListenerOnly = {},
             onDismissReverseCamera = {},
             onSelectDriverPosition = {},
             onSelectNightMode = {},

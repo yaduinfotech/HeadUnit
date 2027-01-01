@@ -34,6 +34,7 @@ import java.nio.ByteBuffer
  */
 class MultiChannelAudioHandler(
     initialConfig: AudioSinkConfig = AudioSinkConfig(),
+    private val maxQueuePacketsPerChannel: Int = DEFAULT_MAX_QUEUE_PACKETS,
     private val onAudioAck: (channelId: Int) -> Unit = {},
     private val onLog: (isError: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> },
 ) : Closeable {
@@ -70,6 +71,7 @@ class MultiChannelAudioHandler(
             ChannelAudioPlayer(
                 sinkType = sinkType,
                 scope = scope,
+                queueCapacity = maxQueuePacketsPerChannel,
                 onAck = { onAudioAck(sinkType.channelId) },
                 onTelemetryUpdate = { update ->
                     _telemetry.update { current ->
@@ -155,6 +157,19 @@ class MultiChannelAudioHandler(
         }
     }
 
+    /**
+     * Releases native AudioTrack / AAC MediaCodec resources for channels that are disabled
+     * or currently idle (when [isSessionActive] is false).
+     */
+    fun trimIdleResources(isSessionActive: Boolean) {
+        val cfg = _config.value
+        for ((type, player) in players) {
+            if (!cfg.isEnabled(type) || !isSessionActive) {
+                player.releaseIfIdle(forceRelease = !isSessionActive)
+            }
+        }
+    }
+
     override fun close() {
         players.values.forEach { it.close() }
         scope.cancel()
@@ -179,13 +194,14 @@ class MultiChannelAudioHandler(
     private class ChannelAudioPlayer(
         private val sinkType: AudioSinkType,
         private val scope: CoroutineScope,
+        queueCapacity: Int,
         private val onAck: () -> Unit,
         private val onTelemetryUpdate: (AudioChannelTelemetry) -> Unit,
         private val onEqAvailabilityChanged: (Boolean) -> Unit,
         private val onLog: (Boolean, String, String) -> Unit,
     ) : Closeable {
 
-        private val queue = Channel<QueuedAudio>(capacity = MAX_QUEUE_PACKETS)
+        private val queue = Channel<QueuedAudio>(capacity = queueCapacity)
         private val resourceMutex = Mutex()
         private var workerJob: Job? = null
 
@@ -254,6 +270,18 @@ class MultiChannelAudioHandler(
         fun enqueue(data: ByteArray, codecMode: AudioCodecFormat) {
             if (!enabled) return
             queue.trySend(QueuedAudio(data, codecMode))
+        }
+
+        fun releaseIfIdle(forceRelease: Boolean) {
+            if (!forceRelease && enabled) return
+            scope.launch {
+                resourceMutex.withLock {
+                    if (forceRelease || !enabled) {
+                        releaseResourcesLocked()
+                        emitTelemetry()
+                    }
+                }
+            }
         }
 
         override fun close() {
@@ -547,12 +575,12 @@ class MultiChannelAudioHandler(
         )
 
         companion object {
-            private const val MAX_QUEUE_PACKETS = 64
             private const val CODEC_TIMEOUT_US = 5_000L
         }
     }
 
     companion object {
         const val DUCK_VOLUME_GAIN = 0.25f
+        const val DEFAULT_MAX_QUEUE_PACKETS = 64
     }
 }

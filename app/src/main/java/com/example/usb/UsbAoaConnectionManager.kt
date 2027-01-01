@@ -787,6 +787,13 @@ class UsbAoaConnectionManager(
         }
     }
 
+    fun trimLogs(keepCount: Int) {
+        val safeKeep = keepCount.coerceAtLeast(0)
+        _eventLog.update { current ->
+            if (current.size <= safeKeep) current else current.take(safeKeep)
+        }
+    }
+
     private data class BulkInterfacePair(
         val usbInterface: UsbInterface,
         val inEndpoint: UsbEndpoint,

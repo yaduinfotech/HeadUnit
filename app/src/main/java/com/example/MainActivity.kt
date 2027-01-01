@@ -80,6 +80,12 @@ class MainActivity : ComponentActivity() {
                     onSelectEqPreset = viewModel::selectEqPreset,
                     onSelectSpeedVolumeLevel = viewModel::selectSpeedVolumeLevel,
                     onToggleBtAutoConnect = viewModel::setBtAutoConnectEnabled,
+                    onRefreshBluetoothAndHotspot = viewModel::refreshBluetoothAndHotspotState,
+                    onConnectPairedBluetooth = viewModel::connectPairedBluetoothDevice,
+                    onCancelBluetoothTrigger = viewModel::cancelBluetoothTrigger,
+                    onStartHotspot = viewModel::startHotspotServer,
+                    onStopHotspot = viewModel::stopHotspotServer,
+                    onStartHotspotListenerOnly = viewModel::startHotspotListenerOnly,
                     onDismissReverseCamera = { viewModel.setReverseCameraActive(false) },
                     onResetSettings = viewModel::resetSettingsToDefaults,
                     onSelectFps = viewModel::setVideoFps,
@@ -124,6 +130,11 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         viewModel.updateSystemNightMode(isSystemNightMode(newConfig))
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        viewModel.onTrimMemory(level)
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {

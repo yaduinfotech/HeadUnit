@@ -51,6 +51,7 @@ sealed interface TcpConnectionState {
  * layer runs interchangeably over USB AOA bulk endpoints or Wi-Fi TCP sockets.
  */
 class TcpHeadunitClient(
+    private val socketBufferBytes: Int = DEFAULT_SOCKET_BUFFER_BYTES,
     private val onLog: (isError: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> },
 ) : ProjectionTransport {
 
@@ -107,8 +108,8 @@ class TcpHeadunitClient(
                 try {
                     candidate.tcpNoDelay = true
                     candidate.keepAlive = true
-                    candidate.receiveBufferSize = SOCKET_BUFFER_BYTES
-                    candidate.sendBufferSize = SOCKET_BUFFER_BYTES
+                    candidate.receiveBufferSize = socketBufferBytes
+                    candidate.sendBufferSize = socketBufferBytes
                     candidate.soTimeout = ProjectionTransport.DEFAULT_TRANSFER_TIMEOUT_MS
                     candidate.connect(InetSocketAddress(trimmedHost, port), connectTimeoutMs)
 
@@ -135,6 +136,51 @@ class TcpHeadunitClient(
                     runCatching { candidate.close() }
                     val msg = "TCP connect failed ($trimmedHost:$port): ${e.message ?: e.javaClass.simpleName}"
                     _connectionState.value = TcpConnectionState.Error(msg, trimmedHost, port)
+                    onLog(true, "TCP", msg)
+                }
+            }
+        }
+    }
+
+    /**
+     * Adopts an already-connected [Socket] (from single-socket port scanning or an accepted
+     * Local-Only Hotspot TCP server connection) without closing and re-dialing.
+     */
+    fun attachSocket(
+        host: String,
+        port: Int,
+        connectedSocket: Socket,
+    ) {
+        connectJob?.cancel()
+        connectJob = scope.launch {
+            lifecycleMutex.withLock {
+                closeSocketLocked()
+                try {
+                    connectedSocket.tcpNoDelay = true
+                    connectedSocket.keepAlive = true
+                    connectedSocket.receiveBufferSize = socketBufferBytes
+                    connectedSocket.sendBufferSize = socketBufferBytes
+                    connectedSocket.soTimeout = ProjectionTransport.DEFAULT_TRANSFER_TIMEOUT_MS
+
+                    val inStream = connectedSocket.getInputStream()
+                    val outStream = connectedSocket.getOutputStream()
+
+                    socket = connectedSocket
+                    inputStream = inStream
+                    outputStream = outStream
+
+                    val localAddr = "${connectedSocket.localAddress?.hostAddress ?: "local"}:${connectedSocket.localPort}"
+                    _connectionState.value = TcpConnectionState.Connected(
+                        host = host,
+                        port = port,
+                        localAddress = localAddr,
+                        tcpNoDelay = connectedSocket.tcpNoDelay,
+                    )
+                    onLog(false, "TCP", "Attached live socket to $host:$port from $localAddr")
+                } catch (e: IOException) {
+                    runCatching { connectedSocket.close() }
+                    val msg = "Socket attach failed ($host:$port): ${e.message ?: e.javaClass.simpleName}"
+                    _connectionState.value = TcpConnectionState.Error(msg, host, port)
                     onLog(true, "TCP", msg)
                 }
             }
@@ -234,7 +280,7 @@ class TcpHeadunitClient(
     companion object {
         const val DEFAULT_PORT = 5277
         const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000
-        private const val SOCKET_BUFFER_BYTES = 256 * 1024
+        const val DEFAULT_SOCKET_BUFFER_BYTES = 256 * 1024
 
         fun isValidHost(value: String): Boolean {
             val trimmed = value.trim()

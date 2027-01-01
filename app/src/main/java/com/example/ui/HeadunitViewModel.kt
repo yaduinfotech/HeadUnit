@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -18,6 +19,9 @@ import com.example.audio.SpeedVolumeLevel
 import com.example.bluetooth.BluetoothHfpMonitorService
 import com.example.bluetooth.BluetoothMonitorState
 import com.example.bluetooth.BluetoothMonitorStatus
+import com.example.bluetooth.BluetoothWirelessConnector
+import com.example.bluetooth.BtWirelessState
+import com.example.bluetooth.PairedBluetoothDevice
 import com.example.camera.ReverseGearIntentParser
 import com.example.data.HeadunitSettings
 import com.example.data.HeadunitSettingsRepository
@@ -46,6 +50,7 @@ import com.example.sensors.AapSensorMessageId
 import com.example.sensors.SensorEventSerializer
 import com.example.sensors.VehicleSensorProvider
 import com.example.sensors.VehicleSensorTelemetry
+import com.example.system.LowRamProfile
 import com.example.transport.ProjectionTransport
 import com.example.trip.TripComputer
 import com.example.trip.TripSnapshot
@@ -61,6 +66,8 @@ import com.example.video.VideoDecoderState
 import com.example.video.VideoResolution
 import com.example.video.VideoTelemetry
 import com.example.wifi.DiscoveredHeadunitServer
+import com.example.wifi.HotspotServerManager
+import com.example.wifi.HotspotServerState
 import com.example.wifi.LocalSubnetServerScanner
 import com.example.wifi.NsdServerDiscovery
 import com.example.wifi.TcpConnectionState
@@ -81,6 +88,8 @@ enum class CockpitTab {
     PROJECTION,
     USB,
     WIFI,
+    BLUETOOTH,
+    HOTSPOT,
     SETTINGS,
 }
 
@@ -120,6 +129,10 @@ data class HeadunitUiState(
     val speedVolumeGain: Float = 1.0f,
     val btAutoConnectEnabled: Boolean = false,
     val bluetoothMonitorState: BluetoothMonitorState = BluetoothMonitorState(),
+    val pairedBluetoothDevices: List<PairedBluetoothDevice> = emptyList(),
+    val btWirelessState: BtWirelessState = BtWirelessState.Idle,
+    val hotspotServerState: HotspotServerState = HotspotServerState.Idle,
+    val hasHotspotPermission: Boolean = false,
     val hudOverlayEnabled: Boolean = false,
     val hudSpeedUnit: HudSpeedUnit = HudSpeedUnit.KMH,
     val tripSnapshot: TripSnapshot = TripSnapshot(),
@@ -140,8 +153,15 @@ data class HeadunitUiState(
 class HeadunitViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
-    private val settingsRepository = HeadunitSettingsRepository(appContext)
-    private val usbManager = UsbAoaConnectionManager(appContext)
+    private val memoryProfile = LowRamProfile.detect(appContext)
+    private val settingsRepository = HeadunitSettingsRepository(
+        context = appContext,
+        defaultVideoFps = memoryProfile.defaultVideoFps,
+    )
+    private val usbManager = UsbAoaConnectionManager(
+        context = appContext,
+        maxLogEntries = memoryProfile.maxLogEntries,
+    )
 
     private val sharedLogger: (Boolean, String, String) -> Unit = { isError, tag, message ->
         usbManager.recordExternalLog(
@@ -174,22 +194,43 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     private val speedVolumeController = SpeedVolumeController()
     private val tripComputer = TripComputer()
 
-    private val tcpClient = TcpHeadunitClient(onLog = sharedLogger)
+    private val tcpClient = TcpHeadunitClient(
+        socketBufferBytes = memoryProfile.tcpSocketBufferBytes,
+        onLog = sharedLogger,
+    )
     private val nsdDiscovery = NsdServerDiscovery(appContext, onLog = sharedLogger)
-    private val subnetScanner = LocalSubnetServerScanner(appContext, onLog = sharedLogger)
+    private val subnetScanner = LocalSubnetServerScanner(
+        context = appContext,
+        maxConcurrentProbes = memoryProfile.subnetMaxConcurrentProbes,
+        onLog = sharedLogger,
+    )
     private val tlsKeystoreManager = DeviceTlsKeystoreManager(appContext, onLog = sharedLogger)
+    private val btWirelessConnector = BluetoothWirelessConnector(appContext, onLog = sharedLogger)
+    private val hotspotServerManager = HotspotServerManager(
+        context = appContext,
+        port = TcpHeadunitClient.DEFAULT_PORT,
+        onClientAccepted = { remoteIp, port, socket ->
+            sharedLogger(false, "AP", "Phone connected to hotspot ($remoteIp:$port)")
+            tcpClient.attachSocket(host = remoteIp, port = port, connectedSocket = socket)
+        },
+        onLog = sharedLogger,
+    )
+    private val _hasHotspotPermission = MutableStateFlow(hotspotServerManager.hasRequiredPermission())
 
     private lateinit var framingSession: AapFramingSession
     private lateinit var micHandler: MicrophoneInputHandler
     private lateinit var sensorProvider: VehicleSensorProvider
 
     private val videoDecoder = H264VideoDecoder(
-        initialConfig = VideoDecoderConfig(),
+        initialConfig = VideoDecoderConfig(targetFps = memoryProfile.defaultVideoFps),
+        maxQueuedPackets = memoryProfile.videoQueueCapacity,
+        maxInputSizeBytes = memoryProfile.videoMaxInputBytes,
         onFrameRenderedAck = { sessionId -> sendMediaAck(AapChannelId.VIDEO, sessionId) },
         onLog = sharedLogger,
     )
     private val audioHandler = MultiChannelAudioHandler(
         initialConfig = AudioSinkConfig(),
+        maxQueuePacketsPerChannel = memoryProfile.audioQueueCapacity,
         onAudioAck = { channelId -> sendMediaAck(channelId, activeAudioSessions[channelId] ?: 0) },
         onLog = sharedLogger,
     )
@@ -334,6 +375,7 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
             keystoreManager = tlsKeystoreManager,
             serviceDiscoveryConfigProvider = { buildCurrentServiceDiscoveryConfig() },
             onLog = sharedLogger,
+            incomingBufferCapacity = memoryProfile.framingIncomingBufferCapacity,
         )
 
         val liveProtocolFlow = combine(
@@ -384,6 +426,15 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
+        val wirelessFlow = combine(
+            btWirelessConnector.pairedDevices,
+            btWirelessConnector.state,
+            hotspotServerManager.state,
+            _hasHotspotPermission,
+        ) { paired, btState, apState, apPerm ->
+            WirelessSlice(paired, btState, apState, apPerm)
+        }
+
         uiState = combine(
             combine(_activeTab, usbSnapshotFlow, wifiSnapshotFlow) { tab, usb, wifi ->
                 Triple(tab, usb, wifi)
@@ -393,7 +444,8 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
             },
             liveVideoFlow,
             liveMediaAndSensorsFlow,
-        ) { (tab, usb, wifi), (protocol, stats, open), video, media ->
+            wirelessFlow,
+        ) { (tab, usb, wifi), (protocol, stats, open), video, media, wireless ->
             HeadunitUiState(
                 activeTab = tab,
                 connectionMode = wifi.mode,
@@ -425,6 +477,10 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 speedVolumeGain = media.speedVolumeGain,
                 btAutoConnectEnabled = media.btAutoConnectEnabled,
                 bluetoothMonitorState = media.bluetoothMonitorState,
+                pairedBluetoothDevices = wireless.pairedDevices,
+                btWirelessState = wireless.btState,
+                hotspotServerState = wireless.hotspotState,
+                hasHotspotPermission = wireless.hasHotspotPermission,
                 hudOverlayEnabled = media.hudOverlayEnabled,
                 hudSpeedUnit = media.hudSpeedUnit,
                 tripSnapshot = media.tripSnapshot,
@@ -893,8 +949,52 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 }
             }
 
+            CockpitTab.BLUETOOTH -> {
+                refreshBluetoothAndHotspotState()
+            }
+
+            CockpitTab.HOTSPOT -> {
+                _hasHotspotPermission.value = hotspotServerManager.hasRequiredPermission()
+            }
+
             else -> Unit
         }
+    }
+
+    fun refreshBluetoothAndHotspotState() {
+        BluetoothMonitorStatus.refreshCapabilities(appContext)
+        _hasHotspotPermission.value = hotspotServerManager.hasRequiredPermission()
+        btWirelessConnector.refreshPairedDevices()
+    }
+
+    fun connectPairedBluetoothDevice(device: PairedBluetoothDevice) {
+        val creds = hotspotServerManager.currentCredentials
+        if (creds == null) {
+            sharedLogger(true, "BT", "Start Hotspot first so Wi-Fi info can be shared over Bluetooth")
+            btWirelessConnector.connectAndTrigger(
+                device = device,
+                credentials = com.example.wifi.HotspotCredentials(ssid = "", passphrase = "", hostIp = ""),
+            )
+            return
+        }
+        btWirelessConnector.connectAndTrigger(device = device, credentials = creds)
+    }
+
+    fun cancelBluetoothTrigger() {
+        btWirelessConnector.cancelConnection()
+    }
+
+    fun startHotspotServer() {
+        _hasHotspotPermission.value = hotspotServerManager.hasRequiredPermission()
+        hotspotServerManager.startHotspotAndServer()
+    }
+
+    fun startHotspotListenerOnly() {
+        hotspotServerManager.startTcpListenerOnly()
+    }
+
+    fun stopHotspotServer() {
+        hotspotServerManager.stop()
     }
 
     fun setFullscreenProjection(fullscreen: Boolean) {
@@ -1002,6 +1102,25 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                             (current.filterNot { it.endpointKey == server.endpointKey } + server)
                                 .sortedBy { it.serviceName }
                         }
+                    },
+                    onConnectedSocket = { server, liveSocket ->
+                        val alreadyConnected =
+                            tcpClient.connectionState.value is TcpConnectionState.Connected ||
+                                tcpClient.connectionState.value is TcpConnectionState.Connecting
+                        if (wifiAutoAttemptedThisCycle || alreadyConnected) {
+                            runCatching { liveSocket.close() }
+                            return@scanForServers
+                        }
+                        wifiAutoAttemptedThisCycle = true
+                        wifiSearchTimeoutJob?.cancel()
+                        wifiSearchTimeoutJob = null
+                        nsdDiscovery.stopDiscovery()
+                        _wifiSearchError.value = null
+                        _lastWifiHost.value = server.host
+                        _lastWifiPort.value = server.port
+                        viewModelScope.launch { settingsRepository.setWifiEndpoint(server.host, server.port) }
+                        sharedLogger(false, "WIFI", "Reusing live socket to ${server.host}:${server.port}")
+                        tcpClient.attachSocket(server.host, server.port, liveSocket)
                     },
                 )
             } finally {
@@ -1340,12 +1459,23 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun resetSettingsToDefaults() {
-        val defaults = HeadunitSettings()
+        val defaults = HeadunitSettings(videoFps = memoryProfile.defaultVideoFps)
         applySettings(defaults)
         viewModelScope.launch {
             settingsRepository.resetToDefaults()
             sharedLogger(false, "CFG", "Settings reset to factory defaults")
         }
+    }
+
+    @Suppress("DEPRECATION")
+    fun onTrimMemory(level: Int) {
+        val isPressure = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        if (!isPressure) return
+        val sessionActive = framingSession.sessionState.value is FramingSessionState.Active
+        usbManager.trimLogs(memoryProfile.trimmedLogEntries)
+        audioHandler.trimIdleResources(isSessionActive = sessionActive)
     }
 
     fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
@@ -1476,6 +1606,8 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         videoDecoder.close()
         framingSession.close()
         nsdDiscovery.close()
+        hotspotServerManager.close()
+        btWirelessConnector.close()
         tcpClient.close()
         usbManager.close()
         super.onCleared()
@@ -1535,6 +1667,13 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         val certInfo: TlsCertificateInfo?,
         val generatingCert: Boolean,
         val framingState: FramingSessionState,
+    )
+
+    private data class WirelessSlice(
+        val pairedDevices: List<PairedBluetoothDevice>,
+        val btState: BtWirelessState,
+        val hotspotState: HotspotServerState,
+        val hasHotspotPermission: Boolean,
     )
 
     private data class VideoSlice(

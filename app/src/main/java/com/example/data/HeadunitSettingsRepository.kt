@@ -52,7 +52,10 @@ data class HeadunitSettings(
 /**
  * Persists car-friendly OpenHeadunit preferences on-device via Jetpack DataStore Preferences.
  */
-class HeadunitSettingsRepository(context: Context) {
+class HeadunitSettingsRepository(
+    context: Context,
+    private val defaultVideoFps: Int = VideoDecoderConfig.DEFAULT_FPS,
+) {
 
     private val dataStore = context.applicationContext.headunitSettingsDataStore
 
@@ -77,8 +80,7 @@ class HeadunitSettingsRepository(context: Context) {
         val nightMode = NightModePreference.entries.firstOrNull { it.name == nightName }
             ?: NightModePreference.AUTO
 
-        val fpsRaw = prefs[KEY_VIDEO_FPS] ?: VideoDecoderConfig.DEFAULT_FPS
-        val fps = if (fpsRaw <= VideoDecoderConfig.FPS_30) VideoDecoderConfig.FPS_30 else VideoDecoderConfig.FPS_60
+        val fps = resolveVideoFps(savedFps = prefs[KEY_VIDEO_FPS], defaultFps = defaultVideoFps)
 
         val eqPresetName = prefs[KEY_EQ_PRESET]
         val eqPreset = EqPreset.entries.firstOrNull { it.name == eqPresetName }
@@ -237,5 +239,14 @@ class HeadunitSettingsRepository(context: Context) {
         private val KEY_BT_AUTO_CONNECT = booleanPreferencesKey("bt_auto_connect_enabled")
         private val KEY_HUD_OVERLAY_ENABLED = booleanPreferencesKey("hud_overlay_enabled")
         private val KEY_HUD_SPEED_UNIT = stringPreferencesKey("hud_speed_unit")
+
+        fun resolveVideoFps(savedFps: Int?, defaultFps: Int): Int {
+            val effective = savedFps ?: defaultFps
+            return if (effective <= VideoDecoderConfig.FPS_30) {
+                VideoDecoderConfig.FPS_30
+            } else {
+                VideoDecoderConfig.FPS_60
+            }
+        }
     }
 }

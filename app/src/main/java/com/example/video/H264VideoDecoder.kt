@@ -33,13 +33,15 @@ import java.nio.ByteBuffer
  */
 class H264VideoDecoder(
     initialConfig: VideoDecoderConfig = VideoDecoderConfig(),
+    private val maxQueuedPackets: Int = DEFAULT_MAX_QUEUED_PACKETS,
+    private val maxInputSizeBytes: Int = DEFAULT_MAX_INPUT_SIZE_BYTES,
     private val onFrameRenderedAck: (sessionId: Int) -> Unit = {},
     private val onLog: (isError: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> },
 ) : Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val codecMutex = Mutex()
-    private val packetQueue = Channel<EncodedVideoPacket>(capacity = MAX_QUEUED_PACKETS)
+    private val packetQueue = Channel<EncodedVideoPacket>(capacity = maxQueuedPackets)
 
     private val _config = MutableStateFlow(initialConfig)
     val config: StateFlow<VideoDecoderConfig> = _config.asStateFlow()
@@ -331,7 +333,7 @@ class H264VideoDecoder(
                     cfg.resolution.width,
                     cfg.resolution.height,
                 ).apply {
-                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_SIZE_BYTES)
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxInputSizeBytes)
                     setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time priority
                     setInteger(MediaFormat.KEY_OPERATING_RATE, cfg.targetFps)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -444,8 +446,8 @@ class H264VideoDecoder(
 
     companion object {
         const val MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC
-        private const val MAX_QUEUED_PACKETS = 24
-        private const val MAX_INPUT_SIZE_BYTES = 1_048_576
+        private const val DEFAULT_MAX_QUEUED_PACKETS = 24
+        private const val DEFAULT_MAX_INPUT_SIZE_BYTES = 1_048_576
         private const val TARGET_FRAME_RATE = 60
         private const val INPUT_TIMEOUT_US = 8_000L
         private const val OUTPUT_TIMEOUT_US = 10_000L

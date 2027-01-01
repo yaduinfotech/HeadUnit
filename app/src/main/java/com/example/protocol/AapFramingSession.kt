@@ -48,6 +48,7 @@ class AapFramingSession(
     private val sslEngineProvider: suspend () -> SSLEngine = {
         requireNotNull(keystoreManager) { "TLS keystore manager is not configured" }.createClientSslEngine()
     },
+    incomingBufferCapacity: Int = DEFAULT_INCOMING_BUFFER_CAPACITY,
 ) : Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -63,7 +64,7 @@ class AapFramingSession(
     private val _openChannels = MutableStateFlow<Set<Int>>(emptySet())
     val openChannels: StateFlow<Set<Int>> = _openChannels.asStateFlow()
 
-    private val _incomingMessages = MutableSharedFlow<AapMessage>(extraBufferCapacity = 64)
+    private val _incomingMessages = MutableSharedFlow<AapMessage>(extraBufferCapacity = incomingBufferCapacity)
     val incomingMessages: SharedFlow<AapMessage> = _incomingMessages.asSharedFlow()
 
     @Volatile
@@ -77,6 +78,9 @@ class AapFramingSession(
 
     @Volatile
     private var stageDeadlineMs: Long? = null
+
+    @Volatile
+    private var attemptedVersionFallback: Boolean = false
 
     private var readerJob: Job? = null
     private var pendingReadBuffer = ByteArray(0)
@@ -94,6 +98,7 @@ class AapFramingSession(
         _channelStats.value = emptyMap()
         _openChannels.value = setOf(AapChannelId.CONTROL)
         negotiatedVersion = null
+        attemptedVersionFallback = false
 
         readerJob = scope.launch {
             runSessionLoop(activeTransport)
@@ -217,28 +222,14 @@ class AapFramingSession(
     private suspend fun runSessionLoop(activeTransport: ProjectionTransport) {
         try {
             _sessionState.value = FramingSessionState.NegotiatingVersion(activeTransport.transportName)
-            stageDeadlineMs = clockMs() + handshakeStageTimeoutMs
-            onLog(false, "AAP", "Sending VERSION_REQUEST (0x0001) over ${activeTransport.transportName}")
-
-            val versionReq = AapFrameCodec.encodeVersionRequest()
-            val reqFrames = AapFrameCodec.fragmentMessage(
-                channelId = AapChannelId.CONTROL,
-                payload = versionReq,
-                isControl = false,
-                isEncrypted = false,
-            )
-            writeMutex.withLock {
-                for (frame in reqFrames) {
-                    val wire = AapFrameCodec.encodeFrame(frame.header, frame.payload)
-                    if (activeTransport.write(wire) < 0) {
-                        throw IllegalStateException("Failed writing VERSION_REQUEST to ${activeTransport.transportName}")
-                    }
-                    recordTx(AapChannelId.CONTROL, wire.size.toLong())
-                }
-            }
+            val versionStartMs = clockMs()
+            stageDeadlineMs = versionStartMs + versionAttemptBudgetMs()
+            sendVersionRequest(activeTransport, PRIMARY_AAP_MAJOR, PRIMARY_AAP_MINOR)
 
             while (scope.isActive && activeTransport.isOpen) {
-                checkHandshakeDeadline()
+                if (handleVersionFallbackOrTimeout(activeTransport)) {
+                    continue
+                }
                 val rawFrame = readNextFrame(activeTransport) ?: continue
                 recordRx(
                     rawFrame.header.channelId,
@@ -305,6 +296,17 @@ class AapFramingSession(
                     negotiatedVersion = version
                     onLog(false, "AAP", "VERSION_RESPONSE: v$version")
                     if (version.status != 0) {
+                        if (!attemptedVersionFallback) {
+                            attemptedVersionFallback = true
+                            stageDeadlineMs = clockMs() + versionAttemptBudgetMs()
+                            onLog(
+                                false,
+                                "AAP",
+                                "Peer rejected v$version; retrying with v$FALLBACK_AAP_MAJOR.$FALLBACK_AAP_MINOR",
+                            )
+                            sendVersionRequest(activeTransport, FALLBACK_AAP_MAJOR, FALLBACK_AAP_MINOR)
+                            return
+                        }
                         throw IllegalStateException("Peer rejected protocol version: status=${version.status}")
                     }
                     beginTlsHandshake(activeTransport, version)
@@ -553,7 +555,10 @@ class AapFramingSession(
                 throw IllegalStateException("Transport closed while reading frame bytes")
             }
             if (read == 0) {
-                checkHandshakeDeadline()
+                if (handleVersionFallbackOrTimeout(activeTransport)) {
+                    if (out.size() == 0) return null
+                    continue
+                }
                 if (out.size() == 0) return null // Idle timeout between frames
                 continue
             }
@@ -567,20 +572,57 @@ class AapFramingSession(
         return out.toByteArray()
     }
 
+    private suspend fun sendVersionRequest(
+        activeTransport: ProjectionTransport,
+        major: Int,
+        minor: Int,
+    ) {
+        onLog(false, "AAP", "Sending VERSION_REQUEST (0x0001) v$major.$minor over ${activeTransport.transportName}")
+        val versionReq = AapFrameCodec.encodeVersionRequest(major = major, minor = minor)
+        val reqFrames = AapFrameCodec.fragmentMessage(
+            channelId = AapChannelId.CONTROL,
+            payload = versionReq,
+            isControl = false,
+            isEncrypted = false,
+        )
+        writeMutex.withLock {
+            for (frame in reqFrames) {
+                val wire = AapFrameCodec.encodeFrame(frame.header, frame.payload)
+                if (activeTransport.write(wire) < 0) {
+                    throw IllegalStateException("Failed writing VERSION_REQUEST to ${activeTransport.transportName}")
+                }
+                recordTx(AapChannelId.CONTROL, wire.size.toLong())
+            }
+        }
+    }
+
+    private fun versionAttemptBudgetMs(): Long = (handshakeStageTimeoutMs / 2L).coerceAtLeast(1_000L)
+
+    /**
+     * When negotiating version, retries once with AAP 1.1 after the first half of the timeout
+     * budget elapses; otherwise throws the stage-specific timeout exception.
+     */
+    private suspend fun handleVersionFallbackOrTimeout(activeTransport: ProjectionTransport): Boolean {
+        val deadline = stageDeadlineMs ?: return false
+        if (clockMs() < deadline) return false
+        if (_sessionState.value is FramingSessionState.NegotiatingVersion && !attemptedVersionFallback) {
+            attemptedVersionFallback = true
+            stageDeadlineMs = clockMs() + versionAttemptBudgetMs()
+            onLog(false, "AAP", "No reply to v$PRIMARY_AAP_MAJOR.$PRIMARY_AAP_MINOR; retrying with v$FALLBACK_AAP_MAJOR.$FALLBACK_AAP_MINOR")
+            sendVersionRequest(activeTransport, FALLBACK_AAP_MAJOR, FALLBACK_AAP_MINOR)
+            return true
+        }
+        throwHandshakeTimeoutException()
+    }
+
     private fun currentReadTimeoutMs(): Int {
         val deadline = stageDeadlineMs ?: return ProjectionTransport.DEFAULT_TRANSFER_TIMEOUT_MS
         val remainingMs = deadline - clockMs()
         if (remainingMs <= 0L) {
-            throwHandshakeTimeoutException()
+            // Return minimal read so loop checks fallback or timeout cleanly on the next tick.
+            return 1
         }
         return remainingMs.coerceIn(1L, handshakeReadTimeoutMs.toLong()).toInt()
-    }
-
-    private fun checkHandshakeDeadline() {
-        val deadline = stageDeadlineMs ?: return
-        if (clockMs() >= deadline) {
-            throwHandshakeTimeoutException()
-        }
     }
 
     private fun throwHandshakeTimeoutException(): Nothing {
@@ -622,5 +664,10 @@ class AapFramingSession(
     companion object {
         const val DEFAULT_HANDSHAKE_STAGE_TIMEOUT_MS = 8_000L
         const val DEFAULT_HANDSHAKE_READ_TIMEOUT_MS = 1_000
+        const val DEFAULT_INCOMING_BUFFER_CAPACITY = 64
+        const val PRIMARY_AAP_MAJOR = 1
+        const val PRIMARY_AAP_MINOR = 6
+        const val FALLBACK_AAP_MAJOR = 1
+        const val FALLBACK_AAP_MINOR = 1
     }
 }

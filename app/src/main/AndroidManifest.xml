@@ -7,7 +7,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Requested at runtime on Android 13+ for Local-Only Hotspot (no location derivation) -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
     <!-- Requested at runtime only when the user enables the Android Auto Microphone (CH7) feature -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Requested at runtime only when the user enables GPS / Speed sensor forwarding (CH1) -->

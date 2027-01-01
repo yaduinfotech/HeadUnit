@@ -200,6 +200,125 @@ class HandshakeTimeoutAndTlsTest {
     }
 
     @Test
+    fun versionNegotiation_fallsBackFrom16To11OnTimeout() = runBlocking {
+        val fakeClock = AtomicLong(1_000L)
+        val versionRequests = mutableListOf<ByteArray>()
+        lateinit var transport: FakeProjectionTransport
+        var repliedWith11 = false
+
+        transport = FakeProjectionTransport(
+            onRead = { _ ->
+                fakeClock.addAndGet(1_000L)
+                0
+            },
+            onWrite = { bytes ->
+                if (bytes.size >= 10) {
+                    versionRequests.add(bytes)
+                    // Second VERSION_REQUEST is the 1.1 fallback; answer it with v1.1 status=0
+                    if (versionRequests.size == 2 && !repliedWith11) {
+                        repliedWith11 = true
+                        val respPayload = AapFrameCodec.prependMessageId(
+                            AapControlMessageId.VERSION_RESPONSE,
+                            byteArrayOf(0x00, 0x01, 0x00, 0x01, 0x00, 0x00),
+                        )
+                        val respFrame = AapFrameCodec.fragmentMessage(
+                            channelId = AapChannelId.CONTROL,
+                            payload = respPayload,
+                            isControl = false,
+                            isEncrypted = false,
+                        ).single()
+                        transport.enqueueInbound(AapFrameCodec.encodeFrame(respFrame.header, respFrame.payload))
+                    }
+                }
+            },
+        )
+
+        val session = AapFramingSession(
+            handshakeStageTimeoutMs = 8_000L,
+            handshakeReadTimeoutMs = 1_000,
+            clockMs = { fakeClock.get() },
+            ensureKeystoreReady = {},
+            sslEngineProvider = { buildClientEngine() },
+        )
+        try {
+            session.start(transport)
+            val tlsState = withTimeout(5_000L) {
+                session.sessionState.first { it is FramingSessionState.TlsHandshake }
+            } as FramingSessionState.TlsHandshake
+            assertEquals(AapProtocolVersion(1, 1), tlsState.protocolVersion)
+            assertEquals(2, versionRequests.size)
+            val expectedV16 = AapFrameCodec.encodeVersionRequest(1, 6)
+            val expectedV11 = AapFrameCodec.encodeVersionRequest(1, 1)
+            assertTrue(versionRequests[0].takeLast(expectedV16.size).toByteArray().contentEquals(expectedV16))
+            assertTrue(versionRequests[1].takeLast(expectedV11.size).toByteArray().contentEquals(expectedV11))
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun versionNegotiation_fallsBackFrom16To11OnNonZeroStatus() = runBlocking {
+        val versionRequests = mutableListOf<ByteArray>()
+        lateinit var transport: FakeProjectionTransport
+        transport = FakeProjectionTransport(
+            onRead = { 0 },
+            onWrite = { bytes ->
+                if (bytes.size >= 10) {
+                    versionRequests.add(bytes)
+                    if (versionRequests.size == 1) {
+                        // Reject 1.6 with non-zero status=1
+                        val rejectPayload = AapFrameCodec.prependMessageId(
+                            AapControlMessageId.VERSION_RESPONSE,
+                            byteArrayOf(0x00, 0x01, 0x00, 0x06, 0x00, 0x01),
+                        )
+                        val rejectFrame = AapFrameCodec.fragmentMessage(
+                            channelId = AapChannelId.CONTROL,
+                            payload = rejectPayload,
+                            isControl = false,
+                            isEncrypted = false,
+                        ).single()
+                        transport.enqueueInbound(AapFrameCodec.encodeFrame(rejectFrame.header, rejectFrame.payload))
+                    } else if (versionRequests.size == 2) {
+                        // Accept 1.1 with status=0
+                        val okPayload = AapFrameCodec.prependMessageId(
+                            AapControlMessageId.VERSION_RESPONSE,
+                            byteArrayOf(0x00, 0x01, 0x00, 0x01, 0x00, 0x00),
+                        )
+                        val okFrame = AapFrameCodec.fragmentMessage(
+                            channelId = AapChannelId.CONTROL,
+                            payload = okPayload,
+                            isControl = false,
+                            isEncrypted = false,
+                        ).single()
+                        transport.enqueueInbound(AapFrameCodec.encodeFrame(okFrame.header, okFrame.payload))
+                    }
+                }
+            },
+        )
+
+        val session = AapFramingSession(
+            handshakeStageTimeoutMs = 8_000L,
+            handshakeReadTimeoutMs = 1_000,
+            ensureKeystoreReady = {},
+            sslEngineProvider = { buildClientEngine() },
+        )
+        try {
+            session.start(transport)
+            val tlsState = withTimeout(5_000L) {
+                session.sessionState.first { it is FramingSessionState.TlsHandshake }
+            } as FramingSessionState.TlsHandshake
+            assertEquals(AapProtocolVersion(1, 1), tlsState.protocolVersion)
+            assertEquals(2, versionRequests.size)
+            val expectedV16 = AapFrameCodec.encodeVersionRequest(1, 6)
+            val expectedV11 = AapFrameCodec.encodeVersionRequest(1, 1)
+            assertTrue(versionRequests[0].takeLast(expectedV16.size).toByteArray().contentEquals(expectedV16))
+            assertTrue(versionRequests[1].takeLast(expectedV11.size).toByteArray().contentEquals(expectedV11))
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun handshakeStageLabel_mapsAllStatesConcisely() {
         assertEquals("Starting session...", handshakeStageLabel(FramingSessionState.Idle))
         assertEquals(
@@ -294,6 +413,7 @@ class HandshakeTimeoutAndTlsTest {
 
     private class FakeProjectionTransport(
         private val onRead: (timeoutMs: Int) -> Int,
+        private val onWrite: ((ByteArray) -> Unit)? = null,
     ) : ProjectionTransport {
         val openFlag = AtomicBoolean(true)
         var onReadOverride: ((Int) -> Int)? = null
@@ -319,7 +439,9 @@ class HandshakeTimeoutAndTlsTest {
         }
 
         override suspend fun write(data: ByteArray, offset: Int, length: Int, timeoutMs: Int): Int {
-            return if (openFlag.get()) length else -1
+            if (!openFlag.get()) return -1
+            onWrite?.invoke(data.copyOfRange(offset, offset + length))
+            return length
         }
 
         override fun close() {
