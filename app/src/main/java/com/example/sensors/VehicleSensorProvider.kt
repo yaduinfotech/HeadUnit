@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -76,6 +77,7 @@ class VehicleSensorProvider(
     private val _telemetry = MutableStateFlow(
         VehicleSensorTelemetry(
             hasLightSensor = lightSensor != null,
+            isNightModeActive = readSystemNightMode(),
             gpsPermissionGranted = hasLocationPermission(),
         ),
     )
@@ -83,6 +85,9 @@ class VehicleSensorProvider(
 
     @Volatile
     private var nightPreference: NightModePreference = NightModePreference.AUTO
+
+    @Volatile
+    private var systemNightMode: Boolean = readSystemNightMode()
 
     @Volatile
     private var gpsEnabled: Boolean = false
@@ -94,13 +99,13 @@ class VehicleSensorProvider(
     private val lightListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             val lux = event?.values?.firstOrNull() ?: return
-            val autoNight = lux < NIGHT_LUX_THRESHOLD
             val prevNight = _telemetry.value.isNightModeActive
-            val effectiveNight = when (nightPreference) {
-                NightModePreference.AUTO -> autoNight
-                NightModePreference.DAY -> false
-                NightModePreference.NIGHT -> true
-            }
+            val effectiveNight = resolveNightMode(
+                preference = nightPreference,
+                ambientLux = lux,
+                currentIsNight = prevNight,
+                systemIsNight = systemNightMode,
+            )
             _telemetry.update { it.copy(ambientLux = lux, isNightModeActive = effectiveNight) }
             if (effectiveNight != prevNight && AapSensorType.SENSOR_NIGHT_MODE in _telemetry.value.subscribedSensorTypes) {
                 emitNightData(effectiveNight)
@@ -161,11 +166,12 @@ class VehicleSensorProvider(
     fun setNightModePreference(pref: NightModePreference) {
         nightPreference = pref
         val current = _telemetry.value
-        val effectiveNight = when (pref) {
-            NightModePreference.AUTO -> (current.ambientLux?.let { it < NIGHT_LUX_THRESHOLD }) ?: current.isNightModeActive
-            NightModePreference.DAY -> false
-            NightModePreference.NIGHT -> true
-        }
+        val effectiveNight = resolveNightMode(
+            preference = pref,
+            ambientLux = current.ambientLux,
+            currentIsNight = current.isNightModeActive,
+            systemIsNight = systemNightMode,
+        )
         _telemetry.update {
             it.copy(
                 nightModePreference = pref,
@@ -175,6 +181,28 @@ class VehicleSensorProvider(
         if (AapSensorType.SENSOR_NIGHT_MODE in current.subscribedSensorTypes) {
             emitNightData(effectiveNight)
         }
+    }
+
+    fun updateSystemNightMode(isSystemNight: Boolean) {
+        systemNightMode = isSystemNight
+        val current = _telemetry.value
+        val effectiveNight = resolveNightMode(
+            preference = nightPreference,
+            ambientLux = current.ambientLux,
+            currentIsNight = current.isNightModeActive,
+            systemIsNight = isSystemNight,
+        )
+        if (effectiveNight != current.isNightModeActive) {
+            _telemetry.update { it.copy(isNightModeActive = effectiveNight) }
+            if (AapSensorType.SENSOR_NIGHT_MODE in current.subscribedSensorTypes) {
+                emitNightData(effectiveNight)
+            }
+        }
+    }
+
+    private fun readSystemNightMode(): Boolean {
+        val mask = appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return mask == Configuration.UI_MODE_NIGHT_YES
     }
 
     fun setGpsSensorEnabled(enabled: Boolean) {
@@ -348,8 +376,34 @@ class VehicleSensorProvider(
     }
 
     companion object {
-        private const val NIGHT_LUX_THRESHOLD = 35f
+        const val NIGHT_ON_LUX_THRESHOLD = 35f
+        const val DAY_ON_LUX_THRESHOLD = 65f
         private const val MOVING_SPEED_THRESHOLD_MS = 2.0f // ~7.2 km/h
+
+        /**
+         * Resolves effective Day/Night mode with hysteresis so brief shadows or passing
+         * streetlights do not flicker the dashboard theme while driving.
+         */
+        fun resolveNightMode(
+            preference: NightModePreference,
+            ambientLux: Float?,
+            currentIsNight: Boolean,
+            systemIsNight: Boolean,
+        ): Boolean = when (preference) {
+            NightModePreference.DAY -> false
+            NightModePreference.NIGHT -> true
+            NightModePreference.AUTO -> {
+                if (ambientLux == null) {
+                    systemIsNight
+                } else {
+                    when {
+                        ambientLux < NIGHT_ON_LUX_THRESHOLD -> true
+                        ambientLux > DAY_ON_LUX_THRESHOLD -> false
+                        else -> currentIsNight
+                    }
+                }
+            }
+        }
     }
 }
 

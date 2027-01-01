@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Settings
@@ -59,19 +63,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.protocol.NightModePreference
 import com.example.ui.CockpitTab
-import com.example.ui.theme.CoolwalkSwitchOffBorder
-import com.example.ui.theme.CoolwalkSwitchOffTrack
-import com.example.ui.theme.CoolwalkSwitchOnThumb
-import com.example.ui.theme.CoolwalkSwitchOnTrack
-import com.example.ui.theme.HurBgEdge
-import com.example.ui.theme.HurBgGlow
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.OledBlack
-import com.example.ui.theme.StatusEmerald
+import com.example.ui.theme.LocalDashboardColors
 import com.example.ui.theme.TileBlueBottom
 import com.example.ui.theme.TileBlueTop
-import com.example.ui.theme.TileExitBg
 import com.example.ui.theme.TileOrangeBottom
 import com.example.ui.theme.TileOrangeTop
 import com.example.ui.theme.TilePurpleBottom
@@ -83,8 +79,7 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 /**
- * Styled switch matching the Android Auto Coolwalk Settings screenshot (Image 2):
- * pale ice-blue track with deep navy thumb when enabled, muted charcoal with outlined white thumb when off.
+ * Styled high-contrast switch adapting automatically to Day and Night car dashboard palettes.
  */
 @Composable
 fun CoolwalkSwitch(
@@ -92,30 +87,33 @@ fun CoolwalkSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val ext = LocalDashboardColors.current
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
         modifier = modifier,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = CoolwalkSwitchOnThumb,
-            checkedTrackColor = CoolwalkSwitchOnTrack,
-            checkedBorderColor = CoolwalkSwitchOnTrack,
-            uncheckedThumbColor = InkPrimary,
-            uncheckedTrackColor = CoolwalkSwitchOffTrack,
-            uncheckedBorderColor = CoolwalkSwitchOffBorder,
+            checkedThumbColor = ext.switchOnThumb,
+            checkedTrackColor = ext.switchOnTrack,
+            checkedBorderColor = ext.switchOnTrack,
+            uncheckedThumbColor = MaterialTheme.colorScheme.onSurface,
+            uncheckedTrackColor = ext.switchOffTrack,
+            uncheckedBorderColor = ext.switchOffBorder,
         ),
     )
 }
 
 /**
- * Full-screen Headunit Reloaded style launcher (Image 4):
- * midnight-blue radial glow behind four glossy gradient squircle tiles + subtle Exit button.
+ * Full-screen Headunit Reloaded style launcher adapting between midnight-blue Night glow
+ * and crisp daylight radial backdrop, with a quick 1-tap theme pill and Exit button.
  */
 @Composable
 fun HurLauncherHomeScreen(
     isUsbConnected: Boolean,
     isWifiConnected: Boolean,
     isDecodingVideo: Boolean,
+    nightModePreference: NightModePreference,
+    onCycleNightMode: () -> Unit,
     onOpenProjection: () -> Unit,
     onOpenUsb: () -> Unit,
     onOpenWifi: () -> Unit,
@@ -123,14 +121,18 @@ fun HurLauncherHomeScreen(
     onExitApp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val ext = LocalDashboardColors.current
+    val cs = MaterialTheme.colorScheme
+    val themeIcon = nightModeIcon(nightModePreference)
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .drawBehind {
-                drawRect(color = HurBgEdge)
+                drawRect(color = ext.hurBgEdge)
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(HurBgGlow, HurBgEdge),
+                        colors = listOf(ext.hurBgGlow, ext.hurBgEdge),
                         center = Offset(size.width * 0.5f, size.height * 0.52f),
                         radius = size.maxDimension * 0.58f,
                     ),
@@ -246,11 +248,42 @@ fun HurLauncherHomeScreen(
             }
         }
 
-        // Bottom-right Exit pill (matches Image 4)
+        // Top-right 1-tap Day/Night/Auto dashboard toggle
+        Surface(
+            onClick = onCycleNightMode,
+            shape = RoundedCornerShape(24.dp),
+            color = cs.surface.copy(alpha = 0.88f),
+            border = BorderStroke(1.dp, cs.outline),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(20.dp)
+                .height(48.dp)
+                .testTag("launcher_theme_toggle"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = themeIcon,
+                    contentDescription = "Theme mode: ${nightModePreference.shortLabel}",
+                    tint = cs.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = nightModePreference.shortLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.onSurface,
+                )
+            }
+        }
+
+        // Bottom-right Exit pill
         Surface(
             onClick = onExitApp,
             shape = RoundedCornerShape(8.dp),
-            color = TileExitBg.copy(alpha = 0.85f),
+            color = ext.exitButtonBg,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
@@ -262,7 +295,7 @@ fun HurLauncherHomeScreen(
                 Text(
                     text = "Exit",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                    color = InkPrimary,
+                    color = ext.exitButtonFg,
                 )
             }
         }
@@ -280,6 +313,7 @@ private fun LauncherSquircleTile(
     onClick: () -> Unit,
     tag: String,
 ) {
+    val cs = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -308,7 +342,7 @@ private fun LauncherSquircleTile(
                 )
                 .border(
                     width = 1.dp,
-                    color = Color.White.copy(alpha = 0.14f),
+                    color = Color.White.copy(alpha = 0.22f),
                     shape = RoundedCornerShape(28.dp),
                 ),
             contentAlignment = Alignment.Center,
@@ -326,8 +360,8 @@ private fun LauncherSquircleTile(
                         .padding(12.dp)
                         .size(12.dp)
                         .clip(CircleShape)
-                        .background(StatusEmerald)
-                        .border(2.dp, Color.Black.copy(alpha = 0.45f), CircleShape),
+                        .background(cs.tertiary)
+                        .border(2.dp, cs.surface, CircleShape),
                 )
             }
         }
@@ -335,10 +369,10 @@ private fun LauncherSquircleTile(
         Text(
             text = label,
             style = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.Normal,
+                fontWeight = FontWeight.Medium,
                 fontSize = 18.sp,
             ),
-            color = InkPrimary.copy(alpha = 0.92f),
+            color = cs.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -346,9 +380,7 @@ private fun LauncherSquircleTile(
 }
 
 /**
- * Android Auto Coolwalk Left Vertical Rail (Images 1, 2, 3):
- * Real-time clock + status icons at top, 4 colored circular shortcut buttons centered,
- * and 2x2 launcher grid button at bottom.
+ * Android Auto Coolwalk Left Vertical Rail adapting cleanly between Day & Night dashboard themes.
  */
 @Composable
 fun CoolwalkLeftRail(
@@ -357,11 +389,14 @@ fun CoolwalkLeftRail(
     isSessionActive: Boolean,
     batteryPercent: Int?,
     isCharging: Boolean,
+    nightModePreference: NightModePreference,
+    onCycleNightMode: () -> Unit,
     onSelectTab: (CockpitTab) -> Unit,
     onTriggerVoiceAssistant: () -> Unit,
     onGoHome: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
     val timeLabel by produceState(initialValue = currentTimeLabel()) {
         while (true) {
             value = currentTimeLabel()
@@ -373,12 +408,12 @@ fun CoolwalkLeftRail(
         modifier = modifier
             .fillMaxHeight()
             .width(72.dp)
-            .background(OledBlack)
-            .padding(vertical = 12.dp),
+            .background(cs.background)
+            .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Top status cluster (signal, real battery state, live clock — matching Images 1–3)
+        // Top status cluster (signal, real battery state, live clock)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -390,20 +425,20 @@ fun CoolwalkLeftRail(
                 Icon(
                     imageVector = Icons.Rounded.SignalCellular4Bar,
                     contentDescription = if (isTransportConnected) "Transport connected" else "Transport disconnected",
-                    tint = if (isTransportConnected) StatusEmerald else InkPrimary.copy(alpha = 0.55f),
+                    tint = if (isTransportConnected) cs.tertiary else cs.onBackground.copy(alpha = 0.5f),
                     modifier = Modifier.size(14.dp),
                 )
                 Icon(
                     imageVector = if (isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
                     contentDescription = batteryPercent?.let { "Battery $it percent" } ?: "Battery status",
-                    tint = InkPrimary,
+                    tint = cs.onBackground,
                     modifier = Modifier.size(14.dp),
                 )
                 if (batteryPercent != null) {
                     Text(
                         text = "$batteryPercent%",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = InkPrimary.copy(alpha = 0.85f),
+                        color = cs.onBackground.copy(alpha = 0.85f),
                         maxLines = 1,
                     )
                 }
@@ -414,14 +449,14 @@ fun CoolwalkLeftRail(
                     fontWeight = FontWeight.Medium,
                     fontSize = 15.sp,
                 ),
-                color = InkPrimary,
+                color = cs.onBackground,
                 maxLines = 1,
             )
         }
 
         // Center circular app shortcut buttons
         Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             RailCircleShortcut(
@@ -462,11 +497,22 @@ fun CoolwalkLeftRail(
             )
         }
 
-        // Bottom Voice Assistant Mic + 2x2 Launcher grid (matches Images 1–3)
+        // Bottom Day/Night toggle + Voice Assistant Mic + 2x2 Launcher grid
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
+            IconButton(
+                onClick = onCycleNightMode,
+                modifier = Modifier.testTag("rail_theme_toggle"),
+            ) {
+                Icon(
+                    imageVector = nightModeIcon(nightModePreference),
+                    contentDescription = "Switch Day/Night theme (${nightModePreference.shortLabel})",
+                    tint = cs.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
             IconButton(
                 onClick = onTriggerVoiceAssistant,
                 enabled = isSessionActive,
@@ -475,7 +521,7 @@ fun CoolwalkLeftRail(
                 Icon(
                     imageVector = Icons.Rounded.Mic,
                     contentDescription = if (isSessionActive) "Voice Assistant" else "Voice Assistant (connect first)",
-                    tint = if (isSessionActive) InkPrimary else InkPrimary.copy(alpha = 0.35f),
+                    tint = if (isSessionActive) cs.onBackground else cs.onBackground.copy(alpha = 0.35f),
                     modifier = Modifier.size(24.dp),
                 )
             }
@@ -486,7 +532,7 @@ fun CoolwalkLeftRail(
                 Icon(
                     imageVector = Icons.Rounded.Apps,
                     contentDescription = "Open Launcher",
-                    tint = InkPrimary,
+                    tint = cs.onBackground,
                     modifier = Modifier.size(26.dp),
                 )
             }
@@ -500,15 +546,18 @@ fun CoolwalkLeftRail(
 @Composable
 fun CoolwalkBottomBar(
     selectedTab: CockpitTab,
+    nightModePreference: NightModePreference,
+    onCycleNightMode: () -> Unit,
     onSelectTab: (CockpitTab) -> Unit,
     onGoHome: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(OledBlack)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .background(cs.background)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -519,8 +568,8 @@ fun CoolwalkBottomBar(
             Icon(
                 imageVector = Icons.Rounded.Apps,
                 contentDescription = "Open Launcher",
-                tint = InkPrimary,
-                modifier = Modifier.size(26.dp),
+                tint = cs.onBackground,
+                modifier = Modifier.size(24.dp),
             )
         }
         RailCircleShortcut(
@@ -559,6 +608,17 @@ fun CoolwalkBottomBar(
             onClick = { onSelectTab(CockpitTab.SETTINGS) },
             tag = "bottom_settings",
         )
+        IconButton(
+            onClick = onCycleNightMode,
+            modifier = Modifier.testTag("bottom_theme_toggle"),
+        ) {
+            Icon(
+                imageVector = nightModeIcon(nightModePreference),
+                contentDescription = "Switch Day/Night theme (${nightModePreference.shortLabel})",
+                tint = cs.primary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
     }
 }
 
@@ -572,18 +632,19 @@ private fun RailCircleShortcut(
     onClick: () -> Unit,
     tag: String,
 ) {
+    val cs = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
-            .size(50.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(if (selected) Color.White.copy(alpha = 0.2f) else Color.Transparent)
+            .background(if (selected) cs.onBackground.copy(alpha = 0.16f) else Color.Transparent)
             .clickable(onClick = onClick)
             .testTag(tag),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(38.dp)
                 .clip(CircleShape)
                 .background(Brush.verticalGradient(listOf(gradientTop, gradientBottom))),
             contentAlignment = Alignment.Center,
@@ -592,10 +653,16 @@ private fun RailCircleShortcut(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = Color.White,
-                modifier = Modifier.size(21.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
     }
+}
+
+private fun nightModeIcon(pref: NightModePreference): ImageVector = when (pref) {
+    NightModePreference.AUTO -> Icons.Rounded.BrightnessAuto
+    NightModePreference.DAY -> Icons.Rounded.LightMode
+    NightModePreference.NIGHT -> Icons.Rounded.DarkMode
 }
 
 private fun currentTimeLabel(): String {

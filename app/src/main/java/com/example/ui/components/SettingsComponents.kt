@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +60,7 @@ import com.example.audio.AudioChannelTelemetry
 import com.example.audio.AudioCodecFormat
 import com.example.audio.AudioSinkConfig
 import com.example.audio.AudioSinkType
+import com.example.audio.EqPreset
 import com.example.mic.MicrophoneTelemetry
 import com.example.protocol.AapChannelId
 import com.example.protocol.DriverPosition
@@ -63,18 +68,7 @@ import com.example.protocol.NightModePreference
 import com.example.protocol.tls.TlsCertificateInfo
 import com.example.sensors.VehicleSensorTelemetry
 import com.example.ui.ConnectionMode
-import com.example.ui.theme.CarbonElevated
-import com.example.ui.theme.CarbonSurface
-import com.example.ui.theme.CoolwalkSwitchOnThumb
-import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
-import com.example.ui.theme.InkTertiary
-import com.example.ui.theme.SignalAmber
-import com.example.ui.theme.SignalAmberOnContainer
-import com.example.ui.theme.StatusCaution
-import com.example.ui.theme.StatusCrimson
-import com.example.ui.theme.StatusEmerald
+import com.example.ui.theme.LocalDashboardColors
 import com.example.ui.theme.TileBlueBottom
 import com.example.ui.theme.TileBlueTop
 import com.example.ui.theme.TileOrangeBottom
@@ -105,7 +99,7 @@ enum class SettingsCategory(
 
 /**
  * Left pane of the Coolwalk Settings screen: circular gear header + 5 large touch-friendly
- * category rows with short live value summaries.
+ * category rows with short live value summaries. Adapts seamlessly to Day and Night themes.
  */
 @Composable
 fun SettingsCategoryListPanel(
@@ -113,12 +107,16 @@ fun SettingsCategoryListPanel(
     connectionMode: ConnectionMode,
     videoConfig: VideoDecoderConfig,
     audioConfig: AudioSinkConfig,
+    eqPreset: EqPreset,
     nightModePreference: NightModePreference,
     microphoneTelemetry: MicrophoneTelemetry,
     autoStartFraming: Boolean,
     onSelectCategory: (SettingsCategory) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalDashboardColors.current
+
     val activeAudioSummary = buildString {
         val parts = buildList {
             if (audioConfig.mediaEnabled) add("Media")
@@ -126,6 +124,7 @@ fun SettingsCategoryListPanel(
             if (audioConfig.voiceCallEnabled) add("Call")
         }
         append(if (parts.isEmpty()) "Bluetooth only" else parts.joinToString(", "))
+        append(" • ${eqPreset.label}")
     }
     val micSummary = if (microphoneTelemetry.enabledInSettings && microphoneTelemetry.permissionGranted) {
         "Mic on"
@@ -138,7 +137,8 @@ fun SettingsCategoryListPanel(
             .fillMaxWidth()
             .testTag("settings_category_panel"),
         shape = RoundedCornerShape(24.dp),
-        color = CarbonSurface,
+        color = cs.surface,
+        border = if (ext.isDark) null else BorderStroke(1.dp, ext.cardBorder),
     ) {
         Column(
             modifier = Modifier
@@ -170,7 +170,7 @@ fun SettingsCategoryListPanel(
                         fontWeight = FontWeight.Normal,
                         fontSize = 28.sp,
                     ),
-                    color = InkPrimary,
+                    color = cs.onSurface,
                 )
             }
 
@@ -198,7 +198,7 @@ fun SettingsCategoryListPanel(
                         .fillMaxWidth()
                         .heightIn(min = 64.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(if (isSelected) CarbonElevated else Color.Transparent)
+                        .background(if (isSelected) cs.surfaceVariant else Color.Transparent)
                         .clickable { onSelectCategory(category) }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag(category.tag),
@@ -226,14 +226,14 @@ fun SettingsCategoryListPanel(
                                 fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                                 fontSize = 19.sp,
                             ),
-                            color = InkPrimary,
+                            color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = summary,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (isSelected) SignalAmber else InkSecondary,
+                            color = if (isSelected) cs.primary else cs.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -241,14 +241,14 @@ fun SettingsCategoryListPanel(
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = null,
-                        tint = if (isSelected) SignalAmber else InkTertiary,
+                        tint = if (isSelected) cs.primary else ext.inkTertiary,
                         modifier = Modifier.size(22.dp),
                     )
                 }
 
                 if (index < SettingsCategory.entries.lastIndex && !isSelected) {
                     HorizontalDivider(
-                        color = HairlineBorder,
+                        color = cs.outline,
                         thickness = 1.dp,
                         modifier = Modifier.padding(start = 66.dp, end = 8.dp),
                     )
@@ -270,6 +270,8 @@ fun SettingsCategoryDetailPanel(
     videoConfig: VideoDecoderConfig,
     aoaAudioModeEnabled: Boolean,
     audioConfig: AudioSinkConfig,
+    eqPreset: EqPreset,
+    eqEffectAvailable: Boolean,
     driverPosition: DriverPosition,
     nightModePreference: NightModePreference,
     microphoneTelemetry: MicrophoneTelemetry,
@@ -286,6 +288,7 @@ fun SettingsCategoryDetailPanel(
     onToggleAoaAudioMode: (Boolean) -> Unit,
     onToggleSink: (AudioSinkType, Boolean) -> Unit,
     onSelectCodec: (AudioCodecFormat) -> Unit,
+    onSelectEqPreset: (EqPreset) -> Unit,
     onSelectDriverPosition: (DriverPosition) -> Unit,
     onSelectNightMode: (NightModePreference) -> Unit,
     onToggleMicrophone: (Boolean) -> Unit,
@@ -295,12 +298,16 @@ fun SettingsCategoryDetailPanel(
     onResetDefaults: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalDashboardColors.current
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("settings_detail_panel"),
         shape = RoundedCornerShape(24.dp),
-        color = CarbonSurface,
+        color = cs.surface,
+        border = if (ext.isDark) null else BorderStroke(1.dp, ext.cardBorder),
     ) {
         Column(
             modifier = Modifier
@@ -320,7 +327,7 @@ fun SettingsCategoryDetailPanel(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back to Settings",
-                            tint = InkPrimary,
+                            tint = cs.onSurface,
                         )
                     }
                 }
@@ -330,7 +337,7 @@ fun SettingsCategoryDetailPanel(
                         fontWeight = FontWeight.Normal,
                         fontSize = 26.sp,
                     ),
-                    color = InkPrimary,
+                    color = cs.onSurface,
                 )
             }
 
@@ -346,7 +353,7 @@ fun SettingsCategoryDetailPanel(
                             )
                         }
                     }
-                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
 
                     CarPillRow(label = "Frame rate") {
                         listOf(VideoDecoderConfig.FPS_30, VideoDecoderConfig.FPS_60).forEach { fps ->
@@ -358,7 +365,7 @@ fun SettingsCategoryDetailPanel(
                             )
                         }
                     }
-                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
 
                     Row(
                         modifier = Modifier
@@ -375,12 +382,12 @@ fun SettingsCategoryDetailPanel(
                                     fontWeight = FontWeight.Normal,
                                     fontSize = 19.sp,
                                 ),
-                                color = InkPrimary,
+                                color = cs.onSurface,
                             )
                             Text(
                                 text = "${videoConfig.dpi} DPI",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = SignalAmber,
+                                color = cs.primary,
                             )
                         }
                         Row(
@@ -403,7 +410,7 @@ fun SettingsCategoryDetailPanel(
                             )
                         }
                     }
-                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
 
                     CarToggleRow(
                         title = "Hardware video decoding",
@@ -428,7 +435,7 @@ fun SettingsCategoryDetailPanel(
                             onCheckedChange = { onToggleSink(sinkType, it) },
                             tag = "toggle_audio_${sinkType.shortLabel.lowercase()}",
                         )
-                        HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                        HorizontalDivider(color = cs.outline, thickness = 1.dp)
                     }
 
                     CarPillRow(label = "Audio format") {
@@ -445,6 +452,13 @@ fun SettingsCategoryDetailPanel(
                             )
                         }
                     }
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
+
+                    EqualizerPresetSection(
+                        selectedPreset = eqPreset,
+                        effectAvailable = eqEffectAvailable,
+                        onSelectPreset = onSelectEqPreset,
+                    )
                 }
 
                 SettingsCategory.VOICE_SENSORS -> {
@@ -458,9 +472,9 @@ fun SettingsCategoryDetailPanel(
                             )
                         }
                     }
-                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
 
-                    CarPillRow(label = "Night mode") {
+                    CarPillRow(label = "Day / Night") {
                         NightModePreference.entries.forEach { pref ->
                             CoolwalkPillOption(
                                 label = pref.shortLabel,
@@ -470,7 +484,7 @@ fun SettingsCategoryDetailPanel(
                             )
                         }
                     }
-                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
 
                     CarToggleRow(
                         title = "Microphone",
@@ -484,7 +498,7 @@ fun SettingsCategoryDetailPanel(
                         onCheckedChange = onToggleMicrophone,
                         tag = "settings_toggle_mic",
                     )
-                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
 
                     CarToggleRow(
                         title = "GPS & speed",
@@ -516,7 +530,7 @@ fun SettingsCategoryDetailPanel(
                             tag = "settings_mode_wifi",
                         )
                     }
-                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
 
                     CarToggleRow(
                         title = "Auto-connect",
@@ -525,7 +539,7 @@ fun SettingsCategoryDetailPanel(
                         onCheckedChange = onToggleAutoStartFraming,
                         tag = "settings_toggle_autostart",
                     )
-                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
 
                     CarToggleRow(
                         title = "USB audio mode",
@@ -544,8 +558,13 @@ fun SettingsCategoryDetailPanel(
                             onRegenerateClick = onRegenerateCert,
                         )
                         SystemStatusRow(
-                            label = "Night sensor",
-                            value = if (sensorTelemetry.isNightModeActive) "Night" else "Day",
+                            label = "Active theme",
+                            value = buildString {
+                                append(if (sensorTelemetry.isNightModeActive) "Night" else "Day")
+                                sensorTelemetry.ambientLux?.let {
+                                    append(" • %.0f lx".format(Locale.US, it))
+                                }
+                            },
                         )
                         SystemStatusRow(
                             label = "Open channels",
@@ -560,8 +579,8 @@ fun SettingsCategoryDetailPanel(
                                 .height(54.dp)
                                 .testTag("reset_settings_button"),
                             shape = RoundedCornerShape(27.dp),
-                            border = BorderStroke(1.dp, StatusCrimson.copy(alpha = 0.5f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusCrimson),
+                            border = BorderStroke(1.dp, cs.error.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.RestartAlt,
@@ -587,11 +606,12 @@ private fun TlsSummaryRow(
     isGenerating: Boolean,
     onRegenerateClick: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(CarbonElevated)
+            .background(cs.surfaceVariant)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -604,14 +624,14 @@ private fun TlsSummaryRow(
             Icon(
                 imageVector = Icons.Rounded.Key,
                 contentDescription = null,
-                tint = SignalAmber,
+                tint = cs.primary,
                 modifier = Modifier.size(20.dp),
             )
             Column {
                 Text(
                     text = "Security certificate",
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-                    color = InkPrimary,
+                    color = cs.onSurface,
                 )
                 Text(
                     text = when {
@@ -620,7 +640,7 @@ private fun TlsSummaryRow(
                         else -> "Initializing"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (certInfo != null) StatusEmerald else InkSecondary,
+                    color = if (certInfo != null) cs.tertiary else cs.onSurfaceVariant,
                 )
             }
         }
@@ -639,11 +659,12 @@ private fun SystemStatusRow(
     value: String,
     highlight: Boolean = false,
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(CarbonElevated)
+            .background(cs.surfaceVariant)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -651,12 +672,12 @@ private fun SystemStatusRow(
         Text(
             text = label,
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-            color = InkPrimary,
+            color = cs.onSurface,
         )
         Text(
             text = value,
             style = MaterialTheme.typography.labelLarge,
-            color = if (highlight) StatusEmerald else InkSecondary,
+            color = if (highlight) cs.tertiary else cs.onSurfaceVariant,
         )
     }
 }
@@ -668,12 +689,15 @@ fun SensorsAndMicTelemetryCard(
     openChannels: Set<Int>,
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalDashboardColors.current
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("sensors_mic_telemetry_card"),
         shape = RoundedCornerShape(24.dp),
-        color = CarbonSurface,
+        color = cs.surface,
+        border = if (ext.isDark) null else BorderStroke(1.dp, ext.cardBorder),
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -686,13 +710,13 @@ fun SensorsAndMicTelemetryCard(
                 Icon(
                     imageVector = Icons.Rounded.Sensors,
                     contentDescription = null,
-                    tint = SignalAmber,
+                    tint = cs.primary,
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
                     text = "Sensors & Mic",
                     style = MaterialTheme.typography.titleMedium,
-                    color = InkPrimary,
+                    color = cs.onSurface,
                 )
             }
 
@@ -702,7 +726,7 @@ fun SensorsAndMicTelemetryCard(
                     append(if (sensorTelemetry.isNightModeActive) "NIGHT" else "DAY")
                     sensorTelemetry.ambientLux?.let { append(" • %.0f lx".format(Locale.US, it)) }
                 },
-                accent = if (sensorTelemetry.isNightModeActive) SignalAmberOnContainer else StatusCaution,
+                accent = if (sensorTelemetry.isNightModeActive) cs.onPrimaryContainer else ext.statusCaution,
             )
             TelemetryRow(
                 label = "GPS / Speed",
@@ -713,7 +737,7 @@ fun SensorsAndMicTelemetryCard(
                         "%.0f km/h".format(Locale.US, sensorTelemetry.speedMetersPerSec * 3.6f)
                     else -> "Searching..."
                 },
-                accent = if (sensorTelemetry.hasGpsFix) StatusEmerald else InkSecondary,
+                accent = if (sensorTelemetry.hasGpsFix) cs.tertiary else cs.onSurfaceVariant,
             )
             TelemetryRow(
                 label = "Microphone",
@@ -723,7 +747,7 @@ fun SensorsAndMicTelemetryCard(
                     micTelemetry.isCapturing -> "Live (${micTelemetry.framesSent})"
                     else -> "Ready"
                 },
-                accent = if (micTelemetry.isCapturing) StatusEmerald else InkSecondary,
+                accent = if (micTelemetry.isCapturing) cs.tertiary else cs.onSurfaceVariant,
             )
             TelemetryRow(
                 label = "Channels",
@@ -732,7 +756,7 @@ fun SensorsAndMicTelemetryCard(
                 } else {
                     openChannels.sorted().joinToString(", ") { AapChannelId.displayName(it) }
                 },
-                accent = if (openChannels.isNotEmpty()) StatusEmerald else InkSecondary,
+                accent = if (openChannels.isNotEmpty()) cs.tertiary else cs.onSurfaceVariant,
             )
         }
     }
@@ -744,16 +768,17 @@ private fun TelemetryRow(
     value: String,
     accent: Color,
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(CarbonElevated)
+            .background(cs.surfaceVariant)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text = label, style = MaterialTheme.typography.labelLarge, color = InkPrimary)
+        Text(text = label, style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
         Text(
             text = value,
             style = MaterialTheme.typography.labelSmall,
@@ -769,12 +794,15 @@ fun AudioTelemetryCard(
     audioTelemetry: Map<AudioSinkType, AudioChannelTelemetry>,
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalDashboardColors.current
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("audio_telemetry_card"),
         shape = RoundedCornerShape(24.dp),
-        color = CarbonSurface,
+        color = cs.surface,
+        border = if (ext.isDark) null else BorderStroke(1.dp, ext.cardBorder),
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -787,13 +815,13 @@ fun AudioTelemetryCard(
                 Icon(
                     imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = null,
-                    tint = SignalAmber,
+                    tint = cs.primary,
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
                     text = "Audio Streams",
                     style = MaterialTheme.typography.titleMedium,
-                    color = InkPrimary,
+                    color = cs.onSurface,
                 )
             }
 
@@ -803,7 +831,7 @@ fun AudioTelemetryCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(CarbonElevated)
+                        .background(cs.surfaceVariant)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -811,14 +839,14 @@ fun AudioTelemetryCard(
                     Text(
                         text = sinkType.label,
                         style = MaterialTheme.typography.labelLarge,
-                        color = InkPrimary,
+                        color = cs.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = if (t?.enabled == true) t.activeCodec else "Bluetooth",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (t?.enabled == true) StatusEmerald else SignalAmberOnContainer,
+                        color = if (t?.enabled == true) cs.tertiary else cs.onPrimaryContainer,
                     )
                 }
             }
@@ -834,6 +862,7 @@ private fun CarToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     tag: String,
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -850,14 +879,14 @@ private fun CarToggleRow(
                     fontWeight = FontWeight.Normal,
                     fontSize = 19.sp,
                 ),
-                color = InkPrimary,
+                color = cs.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = InkSecondary,
+                color = cs.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -876,6 +905,7 @@ private fun CarPillRow(
     label: String,
     content: @Composable () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -890,7 +920,7 @@ private fun CarPillRow(
                 fontWeight = FontWeight.Normal,
                 fontSize = 19.sp,
             ),
-            color = InkPrimary,
+            color = cs.onSurface,
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -912,12 +942,14 @@ private fun StepCircleButton(
     onClick: () -> Unit,
     tag: String,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalDashboardColors.current
     Box(
         modifier = Modifier
             .size(48.dp)
             .clip(CircleShape)
-            .background(CarbonElevated)
-            .border(1.dp, if (enabled) HairlineBorder else HairlineBorder.copy(alpha = 0.4f), CircleShape)
+            .background(cs.surfaceVariant)
+            .border(1.dp, if (enabled) cs.outline else cs.outline.copy(alpha = 0.4f), CircleShape)
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(tag),
         contentAlignment = Alignment.Center,
@@ -925,7 +957,7 @@ private fun StepCircleButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (enabled) InkPrimary else InkTertiary,
+            tint = if (enabled) cs.onSurface else ext.inkTertiary,
             modifier = Modifier.size(22.dp),
         )
     }
@@ -938,14 +970,15 @@ private fun CoolwalkPillOption(
     onClick: () -> Unit,
     tag: String,
 ) {
+    val cs = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
             .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(if (selected) SignalAmber else CarbonElevated)
+            .background(if (selected) cs.primary else cs.surfaceVariant)
             .border(
                 1.dp,
-                if (selected) SignalAmber else HairlineBorder,
+                if (selected) cs.primary else cs.outline,
                 RoundedCornerShape(24.dp),
             )
             .clickable(onClick = onClick)
@@ -956,8 +989,147 @@ private fun CoolwalkPillOption(
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) CoolwalkSwitchOnThumb else InkPrimary,
+            color = if (selected) cs.onPrimary else cs.onSurface,
             maxLines = 1,
         )
     }
 }
+
+@Composable
+private fun EqualizerPresetSection(
+    selectedPreset: EqPreset,
+    effectAvailable: Boolean,
+    onSelectPreset: (EqPreset) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 14.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(
+                    text = "Equalizer",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 19.sp,
+                    ),
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = if (effectAvailable) {
+                        "${selectedPreset.label} • ${selectedPreset.subtitle}"
+                    } else {
+                        "Saved — applies when audio effect is supported"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            EqContourPreview(curve = selectedPreset.normalizedCurve)
+        }
+
+        val presets = EqPreset.entries
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                presets.take(2).forEach { preset ->
+                    EqPresetButton(
+                        preset = preset,
+                        selected = selectedPreset == preset,
+                        onClick = { onSelectPreset(preset) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                presets.drop(2).forEach { preset ->
+                    EqPresetButton(
+                        preset = preset,
+                        selected = selectedPreset == preset,
+                        onClick = { onSelectPreset(preset) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EqPresetButton(
+    preset: EqPreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .height(56.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) cs.primary else cs.surfaceVariant)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) cs.primary else cs.outline,
+                shape = RoundedCornerShape(18.dp),
+            )
+            .clickable(onClick = onClick)
+            .testTag("settings_eq_${preset.name.lowercase()}"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = preset.label,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = 18.sp,
+            ),
+            color = if (selected) cs.onPrimary else cs.onSurface,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun EqContourPreview(curve: FloatArray) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(cs.surfaceVariant)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        curve.forEachIndexed { idx, value ->
+            val targetFraction = ((value + 1f) / 2f).coerceIn(0.18f, 1f)
+            val animatedFraction by animateFloatAsState(
+                targetValue = targetFraction,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "eq_bar_$idx",
+            )
+            Box(
+                modifier = Modifier
+                    .width(6.dp)
+                    .height(22.dp * animatedFraction)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(cs.primary),
+            )
+        }
+    }
+}
+

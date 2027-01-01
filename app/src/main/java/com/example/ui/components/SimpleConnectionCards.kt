@@ -62,18 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.SimpleConnectionPhase
-import com.example.ui.theme.CarbonElevated
-import com.example.ui.theme.CarbonSurface
-import com.example.ui.theme.CoolwalkSwitchOnThumb
-import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
-import com.example.ui.theme.SignalAmber
-import com.example.ui.theme.StatusCaution
-import com.example.ui.theme.StatusCrimson
-import com.example.ui.theme.StatusCrimsonContainer
-import com.example.ui.theme.StatusEmerald
-import com.example.ui.theme.StatusEmeraldContainer
+import com.example.ui.theme.LocalDashboardColors
 import com.example.ui.theme.TileBlueBottom
 import com.example.ui.theme.TileBlueTop
 import com.example.ui.theme.TileOrangeBottom
@@ -83,10 +72,8 @@ import com.example.ui.theme.TilePurpleTop
 import com.example.wifi.DiscoveredHeadunitServer
 
 /**
- * Calm, single-purpose car screen card for Wi-Fi and USB auto-connect flows.
- * Displays one clear status headline, one short supporting line, an animated search ring
- * when scanning, optional server switch pills if multiple Wi-Fi servers exist, and large
- * car-friendly Retry / Disconnect / Cancel pill buttons.
+ * Calm, single-purpose car screen card for Wi-Fi and USB auto-connect flows,
+ * adapting seamlessly to high-contrast Day and OLED Night dashboard themes.
  */
 @Composable
 fun SimpleConnectionStatusCard(
@@ -107,14 +94,17 @@ fun SimpleConnectionStatusCard(
     cardTestTag: String = "simple_connection_card",
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalDashboardColors.current
+
     val accent by animateColorAsState(
         targetValue = when (phase) {
-            SimpleConnectionPhase.CONNECTED -> StatusEmerald
+            SimpleConnectionPhase.CONNECTED -> cs.tertiary
             SimpleConnectionPhase.SEARCHING,
             SimpleConnectionPhase.CONNECTING,
-            -> StatusCaution
-            SimpleConnectionPhase.ERROR -> StatusCrimson
-            SimpleConnectionPhase.IDLE -> SignalAmber
+            -> ext.statusCaution
+            SimpleConnectionPhase.ERROR -> cs.error
+            SimpleConnectionPhase.IDLE -> cs.primary
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "conn_accent",
@@ -128,7 +118,8 @@ fun SimpleConnectionStatusCard(
             .fillMaxSize()
             .testTag(cardTestTag),
         shape = RoundedCornerShape(24.dp),
-        color = CarbonSurface,
+        color = cs.surface,
+        border = if (ext.isDark) null else BorderStroke(1.dp, ext.cardBorder),
     ) {
         Box(
             modifier = Modifier
@@ -141,7 +132,6 @@ fun SimpleConnectionStatusCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                // Status emblem with gentle pulsing ring while searching/connecting
                 PulsingStatusEmblem(
                     icon = when (phase) {
                         SimpleConnectionPhase.CONNECTED -> Icons.Rounded.CheckCircle
@@ -149,13 +139,13 @@ fun SimpleConnectionStatusCard(
                         else -> icon
                     },
                     gradientTop = when (phase) {
-                        SimpleConnectionPhase.CONNECTED -> StatusEmerald
-                        SimpleConnectionPhase.ERROR -> StatusCrimson
+                        SimpleConnectionPhase.CONNECTED -> cs.tertiary
+                        SimpleConnectionPhase.ERROR -> cs.error
                         else -> gradientTop
                     },
                     gradientBottom = when (phase) {
-                        SimpleConnectionPhase.CONNECTED -> StatusEmeraldContainer
-                        SimpleConnectionPhase.ERROR -> StatusCrimsonContainer
+                        SimpleConnectionPhase.CONNECTED -> cs.tertiaryContainer
+                        SimpleConnectionPhase.ERROR -> cs.errorContainer
                         else -> gradientBottom
                     },
                     ringColor = accent,
@@ -170,7 +160,7 @@ fun SimpleConnectionStatusCard(
                         fontWeight = FontWeight.Medium,
                         fontSize = 26.sp,
                     ),
-                    color = InkPrimary,
+                    color = cs.onSurface,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -181,13 +171,12 @@ fun SimpleConnectionStatusCard(
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                    color = if (phase == SimpleConnectionPhase.ERROR) StatusCrimson else InkSecondary,
+                    color = if (phase == SimpleConnectionPhase.ERROR) cs.error else cs.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                // Optional clean switch list ONLY when multiple Wi-Fi servers are discovered
                 if (discoveredServers.size > 1 && onSelectServer != null) {
                     Spacer(modifier = Modifier.height(20.dp))
                     Column(
@@ -200,8 +189,8 @@ fun SimpleConnectionStatusCard(
                                     .fillMaxWidth()
                                     .heightIn(min = 52.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(CarbonElevated)
-                                    .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
+                                    .background(cs.surfaceVariant)
+                                    .border(1.dp, cs.outline, RoundedCornerShape(16.dp))
                                     .clickable { onSelectServer(server) }
                                     .padding(horizontal = 18.dp, vertical = 12.dp)
                                     .testTag("wifi_server_option_${server.port}"),
@@ -211,7 +200,7 @@ fun SimpleConnectionStatusCard(
                                 Text(
                                     text = server.serviceName,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = InkPrimary,
+                                    color = cs.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -219,14 +208,13 @@ fun SimpleConnectionStatusCard(
                                 Text(
                                     text = "Connect",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = SignalAmber,
+                                    color = cs.primary,
                                 )
                             }
                         }
                     }
                 }
 
-                // Action buttons (large 54dp car-friendly pills)
                 if (primaryActionLabel != null || secondaryActionLabel != null) {
                     Spacer(modifier = Modifier.height(28.dp))
                     Row(
@@ -244,8 +232,8 @@ fun SimpleConnectionStatusCard(
                                     .testTag(primaryActionTag),
                                 shape = RoundedCornerShape(27.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isErrorOrRetry) SignalAmber else StatusCrimsonContainer,
-                                    contentColor = if (isErrorOrRetry) CoolwalkSwitchOnThumb else StatusCrimson,
+                                    containerColor = if (isErrorOrRetry) cs.primary else cs.errorContainer,
+                                    contentColor = if (isErrorOrRetry) cs.onPrimary else cs.onErrorContainer,
                                 ),
                             ) {
                                 Icon(
@@ -274,12 +262,12 @@ fun SimpleConnectionStatusCard(
                                     .widthIn(min = 140.dp)
                                     .testTag(secondaryActionTag),
                                 shape = RoundedCornerShape(27.dp),
-                                border = BorderStroke(1.dp, HairlineBorder),
+                                border = BorderStroke(1.dp, cs.outline),
                             ) {
                                 Text(
                                     text = secondaryActionLabel,
                                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-                                    color = InkPrimary,
+                                    color = cs.onSurface,
                                     maxLines = 1,
                                 )
                             }
@@ -308,12 +296,16 @@ fun SimpleProjectionStandbyCard(
     onEnterFullscreen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalDashboardColors.current
+
     Surface(
         modifier = modifier
             .fillMaxSize()
             .testTag("simple_projection_standby"),
         shape = RoundedCornerShape(24.dp),
-        color = CarbonSurface,
+        color = cs.surface,
+        border = if (ext.isDark) null else BorderStroke(1.dp, ext.cardBorder),
     ) {
         Box(
             modifier = Modifier
@@ -331,14 +323,14 @@ fun SimpleProjectionStandbyCard(
                         SimpleConnectionPhase.ERROR -> Icons.Rounded.ErrorOutline
                         else -> Icons.Rounded.CastConnected
                     },
-                    gradientTop = if (phase == SimpleConnectionPhase.ERROR) StatusCrimson else TileBlueTop,
-                    gradientBottom = if (phase == SimpleConnectionPhase.ERROR) StatusCrimsonContainer else TileBlueBottom,
+                    gradientTop = if (phase == SimpleConnectionPhase.ERROR) cs.error else TileBlueTop,
+                    gradientBottom = if (phase == SimpleConnectionPhase.ERROR) cs.errorContainer else TileBlueBottom,
                     ringColor = when (phase) {
-                        SimpleConnectionPhase.ERROR -> StatusCrimson
-                        SimpleConnectionPhase.CONNECTED -> StatusEmerald
+                        SimpleConnectionPhase.ERROR -> cs.error
+                        SimpleConnectionPhase.CONNECTED -> cs.tertiary
                         SimpleConnectionPhase.CONNECTING,
                         SimpleConnectionPhase.SEARCHING,
-                        -> StatusCaution
+                        -> ext.statusCaution
                         SimpleConnectionPhase.IDLE -> TileBlueTop
                     },
                     pulsing = phase == SimpleConnectionPhase.CONNECTING ||
@@ -353,7 +345,7 @@ fun SimpleProjectionStandbyCard(
                         fontWeight = FontWeight.Medium,
                         fontSize = 26.sp,
                     ),
-                    color = InkPrimary,
+                    color = cs.onSurface,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                 )
@@ -363,7 +355,7 @@ fun SimpleProjectionStandbyCard(
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                    color = if (phase == SimpleConnectionPhase.ERROR) StatusCrimson else InkSecondary,
+                    color = if (phase == SimpleConnectionPhase.ERROR) cs.error else cs.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -381,8 +373,8 @@ fun SimpleProjectionStandbyCard(
                                 .testTag("projection_retry_button"),
                             shape = RoundedCornerShape(27.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = SignalAmber,
-                                contentColor = CoolwalkSwitchOnThumb,
+                                containerColor = cs.primary,
+                                contentColor = cs.onPrimary,
                             ),
                         ) {
                             Icon(
@@ -431,8 +423,8 @@ fun SimpleProjectionStandbyCard(
                                 .testTag("projection_fullscreen_open"),
                             shape = RoundedCornerShape(27.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = SignalAmber,
-                                contentColor = CoolwalkSwitchOnThumb,
+                                containerColor = cs.primary,
+                                contentColor = cs.onPrimary,
                             ),
                         ) {
                             Icon(
@@ -539,7 +531,7 @@ private fun PulsingStatusEmblem(
                 .size(84.dp)
                 .clip(CircleShape)
                 .background(Brush.verticalGradient(listOf(gradientTop, gradientBottom)))
-                .border(1.5.dp, Color.White.copy(alpha = 0.16f), CircleShape),
+                .border(1.5.dp, Color.White.copy(alpha = 0.2f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

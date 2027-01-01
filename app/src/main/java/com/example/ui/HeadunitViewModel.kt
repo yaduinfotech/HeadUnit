@@ -11,12 +11,15 @@ import com.example.audio.AudioChannelTelemetry
 import com.example.audio.AudioCodecFormat
 import com.example.audio.AudioSinkConfig
 import com.example.audio.AudioSinkType
+import com.example.audio.EqPreset
 import com.example.audio.MultiChannelAudioHandler
+import com.example.camera.ReverseGearIntentParser
 import com.example.data.HeadunitSettings
 import com.example.data.HeadunitSettingsRepository
 import com.example.input.AapInputMessageId
 import com.example.input.ProtoWireReader
 import com.example.input.ProtoWireWriter
+import com.example.input.SteeringWheelKeyMapper
 import com.example.input.TouchAction
 import com.example.input.TouchEventSerializer
 import com.example.input.TouchTelemetry
@@ -103,6 +106,9 @@ data class HeadunitUiState(
     val touchTelemetry: TouchTelemetry = TouchTelemetry(),
     val audioSinkConfig: AudioSinkConfig = AudioSinkConfig(),
     val audioTelemetry: Map<AudioSinkType, AudioChannelTelemetry> = emptyMap(),
+    val eqPreset: EqPreset = EqPreset.FLAT,
+    val eqEffectAvailable: Boolean = true,
+    val isReverseCameraActive: Boolean = false,
     val driverPosition: DriverPosition = DriverPosition.LEFT,
     val nightModePreference: NightModePreference = NightModePreference.AUTO,
     val autoStartFraming: Boolean = true,
@@ -139,6 +145,7 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     private val _isGeneratingCert = MutableStateFlow(false)
     private val _touchTelemetry = MutableStateFlow(TouchTelemetry())
     private val _isFullscreenProjection = MutableStateFlow(false)
+    private val _isReverseCameraActive = MutableStateFlow(false)
     private val _driverPosition = MutableStateFlow(DriverPosition.LEFT)
     private val _autoStartFraming = MutableStateFlow(true)
 
@@ -189,12 +196,28 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         WifiSlice(mode, lastHost, lastPort, searchError, tcpState)
     }
 
+    private val eqAndReverseFlow = combine(
+        audioHandler.eqPreset,
+        audioHandler.eqEffectAvailable,
+        _isReverseCameraActive,
+    ) { eqPreset, eqAvailable, reverseActive ->
+        EqAndReverseSlice(eqPreset, eqAvailable, reverseActive)
+    }
+
     private val extraSettingsFlow = combine(
         _driverPosition,
         _autoStartFraming,
         _lastUsbVidPid,
-    ) { driverPos, autoStart, lastUsb ->
-        ExtraSettingsSlice(driverPos, autoStart, lastUsb)
+        eqAndReverseFlow,
+    ) { driverPos, autoStart, lastUsb, eqAndReverse ->
+        ExtraSettingsSlice(
+            driverPosition = driverPos,
+            autoStartFraming = autoStart,
+            lastUsbVidPid = lastUsb,
+            eqPreset = eqAndReverse.eqPreset,
+            eqEffectAvailable = eqAndReverse.eqEffectAvailable,
+            isReverseCameraActive = eqAndReverse.isReverseCameraActive,
+        )
     }
 
     val uiState: StateFlow<HeadunitUiState>
@@ -280,6 +303,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 driverPosition = extra.driverPosition,
                 autoStartFraming = extra.autoStartFraming,
                 lastUsbVidPid = extra.lastUsbVidPid,
+                eqPreset = extra.eqPreset,
+                eqEffectAvailable = extra.eqEffectAvailable,
+                isReverseCameraActive = extra.isReverseCameraActive,
             )
         }
 
@@ -318,6 +344,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 touchTelemetry = video.touchTelemetry,
                 audioSinkConfig = media.audioConfig,
                 audioTelemetry = media.audioTelemetry,
+                eqPreset = media.eqPreset,
+                eqEffectAvailable = media.eqEffectAvailable,
+                isReverseCameraActive = media.isReverseCameraActive,
                 driverPosition = media.driverPosition,
                 nightModePreference = media.sensorTelemetry.nightModePreference,
                 autoStartFraming = media.autoStartFraming,
@@ -676,6 +705,7 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
             ),
         )
         audioHandler.updateConfig(saved.audioSinkConfig)
+        audioHandler.setEqPreset(saved.eqPreset)
         sensorProvider.setNightModePreference(saved.nightModePreference)
         sensorProvider.setGpsSensorEnabled(saved.gpsSensorEnabled)
         micHandler.setEnabled(saved.microphoneEnabled)
@@ -727,6 +757,10 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun handleIncomingIntent(intent: Intent?) {
+        ReverseGearIntentParser.parseReverseState(intent)?.let { reverseActive ->
+            setReverseCameraActive(reverseActive)
+            return
+        }
         usbManager.handleAttachedIntent(intent)
     }
 
@@ -976,6 +1010,24 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepository.setAudioSinkConfig(updated) }
     }
 
+    fun selectEqPreset(preset: EqPreset) {
+        audioHandler.setEqPreset(preset)
+        viewModelScope.launch { settingsRepository.setEqPreset(preset) }
+        sharedLogger(false, "EQ", "Equalizer preset set to ${preset.label}")
+    }
+
+    fun setReverseCameraActive(active: Boolean) {
+        if (_isReverseCameraActive.value == active) return
+        _isReverseCameraActive.value = active
+        audioHandler.setDuckingEnabled(active)
+        sharedLogger(
+            false,
+            "REV",
+            if (active) "Reverse gear engaged — camera overlay active, audio lowered"
+            else "Reverse gear cleared — camera overlay dismissed, audio restored",
+        )
+    }
+
     fun setDriverPosition(position: DriverPosition) {
         _driverPosition.value = position
         viewModelScope.launch { settingsRepository.setDriverPosition(position) }
@@ -986,6 +1038,19 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         sensorProvider.setNightModePreference(pref)
         viewModelScope.launch { settingsRepository.setNightModePreference(pref) }
         sharedLogger(false, "CFG", "Night mode set to ${pref.label}")
+    }
+
+    fun cycleNightModePreference() {
+        val next = when (sensorProvider.telemetry.value.nightModePreference) {
+            NightModePreference.AUTO -> NightModePreference.DAY
+            NightModePreference.DAY -> NightModePreference.NIGHT
+            NightModePreference.NIGHT -> NightModePreference.AUTO
+        }
+        setNightModePreference(next)
+    }
+
+    fun updateSystemNightMode(isSystemNight: Boolean) {
+        sensorProvider.updateSystemNightMode(isSystemNight)
     }
 
     fun setMicrophoneEnabled(enabled: Boolean) {
@@ -1022,14 +1087,18 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
 
     fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
         if (framingSession.sessionState.value !is FramingSessionState.Active) return false
-        if (event.keyCode !in AapServiceDiscoveryBuilder.SUPPORTED_HARDWARE_KEYCODES) return false
-        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
+        val mapped = SteeringWheelKeyMapper.map(
+            keyCode = event.keyCode,
+            action = event.action,
+            repeatCount = event.repeatCount,
+            isLongPress = event.isLongPress,
+        ) ?: return false
 
         val payload = TouchEventSerializer.serializeKeyEventIndication(
             timestampUs = event.eventTime * 1_000L,
-            keyCode = event.keyCode,
-            isDown = event.action == KeyEvent.ACTION_DOWN,
-            isLongPress = event.isLongPress,
+            keyCode = mapped.wireKeyCode,
+            isDown = mapped.isDown,
+            isLongPress = mapped.isLongPress,
         )
         viewModelScope.launch {
             framingSession.sendMessage(
@@ -1039,6 +1108,12 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 isControl = false,
                 encrypt = true,
             )
+            if (mapped.triggerVoiceSession) {
+                framingSession.sendVoiceSessionRequest(start = true)
+            }
+        }
+        if (mapped.isDown) {
+            sharedLogger(false, "SWC", "Steering button: ${mapped.action.label}")
         }
         return true
     }
@@ -1157,10 +1232,19 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         val tcpState: TcpConnectionState,
     )
 
+    private data class EqAndReverseSlice(
+        val eqPreset: EqPreset,
+        val eqEffectAvailable: Boolean,
+        val isReverseCameraActive: Boolean,
+    )
+
     private data class ExtraSettingsSlice(
         val driverPosition: DriverPosition,
         val autoStartFraming: Boolean,
         val lastUsbVidPid: String,
+        val eqPreset: EqPreset,
+        val eqEffectAvailable: Boolean,
+        val isReverseCameraActive: Boolean,
     )
 
     private data class ProtocolSlice(
@@ -1187,6 +1271,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         val driverPosition: DriverPosition,
         val autoStartFraming: Boolean,
         val lastUsbVidPid: String,
+        val eqPreset: EqPreset,
+        val eqEffectAvailable: Boolean,
+        val isReverseCameraActive: Boolean,
     )
 
     companion object {

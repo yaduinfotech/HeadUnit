@@ -94,11 +94,12 @@ fun ProjectionSurfacePanel(
     onTouchEvent: (MotionEvent, Int, Int) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
     val borderAccent = when (decoderState) {
-        is VideoDecoderState.Decoding -> StatusEmerald
-        is VideoDecoderState.Ready -> SignalAmber
-        is VideoDecoderState.Error -> StatusCrimson
-        is VideoDecoderState.WaitingForSurface -> HairlineBorder
+        is VideoDecoderState.Decoding -> cs.tertiary
+        is VideoDecoderState.Ready -> cs.primary
+        is VideoDecoderState.Error -> cs.error
+        is VideoDecoderState.WaitingForSurface -> cs.outline
     }
 
     val isActivelyDecoding = decoderState is VideoDecoderState.Decoding
@@ -162,7 +163,7 @@ fun ProjectionSurfacePanel(
 
             // Technical calibration reticle & live normalized touch pointer overlay
             if (!isActivelyDecoding || touchTelemetry.activePointers.isNotEmpty()) {
-                val amber = SignalAmber
+                val amber = cs.primary
                 val gridColor = HairlineBorder
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     if (!isActivelyDecoding) {

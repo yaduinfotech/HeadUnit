@@ -6,6 +6,10 @@ import android.view.Surface
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +39,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.audio.AudioCodecFormat
 import com.example.audio.AudioSinkType
+import com.example.audio.EqPreset
 import com.example.protocol.DriverPosition
 import com.example.protocol.FramingSessionState
 import com.example.protocol.NightModePreference
@@ -41,12 +47,12 @@ import com.example.ui.components.CoolwalkBottomBar
 import com.example.ui.components.CoolwalkLeftRail
 import com.example.ui.components.HurLauncherHomeScreen
 import com.example.ui.components.ProjectionSurfacePanel
+import com.example.ui.components.ReverseCameraOverlay
 import com.example.ui.components.SettingsCategory
 import com.example.ui.components.SettingsCategoryDetailPanel
 import com.example.ui.components.SettingsCategoryListPanel
 import com.example.ui.components.SimpleConnectionStatusCard
 import com.example.ui.components.SimpleProjectionStandbyCard
-import com.example.ui.theme.OledBlack
 import com.example.ui.theme.OpenHeadunitTheme
 import com.example.ui.theme.TileOrangeBottom
 import com.example.ui.theme.TileOrangeTop
@@ -82,8 +88,11 @@ fun OpenHeadunitScreen(
     onToggleHardwareDecoder: (Boolean) -> Unit,
     onToggleAudioSink: (AudioSinkType, Boolean) -> Unit,
     onSelectAudioCodec: (AudioCodecFormat) -> Unit,
+    onSelectEqPreset: (EqPreset) -> Unit,
+    onDismissReverseCamera: () -> Unit,
     onSelectDriverPosition: (DriverPosition) -> Unit,
     onSelectNightMode: (NightModePreference) -> Unit,
+    onCycleNightMode: () -> Unit,
     onToggleMicrophone: (Boolean) -> Unit,
     onToggleGpsSensor: (Boolean) -> Unit,
     onToggleAutoStartFraming: (Boolean) -> Unit,
@@ -133,9 +142,11 @@ fun OpenHeadunitScreen(
     var compactSettingsDetailOpen by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(
-        enabled = uiState.isFullscreenProjection ||
-            (uiState.activeTab == CockpitTab.SETTINGS && compactSettingsDetailOpen) ||
-            uiState.activeTab != CockpitTab.HOME,
+        enabled = !uiState.isReverseCameraActive && (
+            uiState.isFullscreenProjection ||
+                (uiState.activeTab == CockpitTab.SETTINGS && compactSettingsDetailOpen) ||
+                uiState.activeTab != CockpitTab.HOME
+            ),
     ) {
         when {
             uiState.isFullscreenProjection -> onSetFullscreenProjection(false)
@@ -145,9 +156,10 @@ fun OpenHeadunitScreen(
         }
     }
 
+    Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = OledBlack,
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
     ) { innerPadding ->
         if (uiState.activeTab == CockpitTab.HOME) {
@@ -155,6 +167,8 @@ fun OpenHeadunitScreen(
                 isUsbConnected = isUsbConnected,
                 isWifiConnected = isWifiConnected,
                 isDecodingVideo = isDecodingVideo,
+                nightModePreference = uiState.nightModePreference,
+                onCycleNightMode = onCycleNightMode,
                 onOpenProjection = { onSelectTab(CockpitTab.PROJECTION) },
                 onOpenUsb = { onSelectTab(CockpitTab.USB) },
                 onOpenWifi = { onSelectTab(CockpitTab.WIFI) },
@@ -191,7 +205,7 @@ fun OpenHeadunitScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(OledBlack)
+                .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding),
         ) {
             val isWide = maxWidth >= 680.dp
@@ -208,6 +222,8 @@ fun OpenHeadunitScreen(
                         isSessionActive = isSessionActive,
                         batteryPercent = uiState.sensorTelemetry.batteryPercent,
                         isCharging = uiState.sensorTelemetry.isCharging,
+                        nightModePreference = uiState.nightModePreference,
+                        onCycleNightMode = onCycleNightMode,
                         onSelectTab = onSelectTab,
                         onTriggerVoiceAssistant = onTriggerVoiceAssistant,
                         onGoHome = { onSelectTab(CockpitTab.HOME) },
@@ -232,6 +248,7 @@ fun OpenHeadunitScreen(
                                     connectionMode = uiState.connectionMode,
                                     videoConfig = uiState.videoConfig,
                                     audioConfig = uiState.audioSinkConfig,
+                                    eqPreset = uiState.eqPreset,
                                     nightModePreference = uiState.nightModePreference,
                                     microphoneTelemetry = uiState.microphoneTelemetry,
                                     autoStartFraming = uiState.autoStartFraming,
@@ -254,6 +271,8 @@ fun OpenHeadunitScreen(
                                     videoConfig = uiState.videoConfig,
                                     aoaAudioModeEnabled = uiState.requestAudioModeEnabled,
                                     audioConfig = uiState.audioSinkConfig,
+                                    eqPreset = uiState.eqPreset,
+                                    eqEffectAvailable = uiState.eqEffectAvailable,
                                     driverPosition = uiState.driverPosition,
                                     nightModePreference = uiState.nightModePreference,
                                     microphoneTelemetry = uiState.microphoneTelemetry,
@@ -270,6 +289,7 @@ fun OpenHeadunitScreen(
                                     onToggleAoaAudioMode = onToggleAudioMode,
                                     onToggleSink = onToggleAudioSink,
                                     onSelectCodec = onSelectAudioCodec,
+                                    onSelectEqPreset = onSelectEqPreset,
                                     onSelectDriverPosition = onSelectDriverPosition,
                                     onSelectNightMode = onSelectNightMode,
                                     onToggleMicrophone = handleMicToggle,
@@ -324,6 +344,8 @@ fun OpenHeadunitScreen(
                                     videoConfig = uiState.videoConfig,
                                     aoaAudioModeEnabled = uiState.requestAudioModeEnabled,
                                     audioConfig = uiState.audioSinkConfig,
+                                    eqPreset = uiState.eqPreset,
+                                    eqEffectAvailable = uiState.eqEffectAvailable,
                                     driverPosition = uiState.driverPosition,
                                     nightModePreference = uiState.nightModePreference,
                                     microphoneTelemetry = uiState.microphoneTelemetry,
@@ -340,6 +362,7 @@ fun OpenHeadunitScreen(
                                     onToggleAoaAudioMode = onToggleAudioMode,
                                     onToggleSink = onToggleAudioSink,
                                     onSelectCodec = onSelectAudioCodec,
+                                    onSelectEqPreset = onSelectEqPreset,
                                     onSelectDriverPosition = onSelectDriverPosition,
                                     onSelectNightMode = onSelectNightMode,
                                     onToggleMicrophone = handleMicToggle,
@@ -354,6 +377,7 @@ fun OpenHeadunitScreen(
                                     connectionMode = uiState.connectionMode,
                                     videoConfig = uiState.videoConfig,
                                     audioConfig = uiState.audioSinkConfig,
+                                    eqPreset = uiState.eqPreset,
                                     nightModePreference = uiState.nightModePreference,
                                     microphoneTelemetry = uiState.microphoneTelemetry,
                                     autoStartFraming = uiState.autoStartFraming,
@@ -391,12 +415,26 @@ fun OpenHeadunitScreen(
 
                     CoolwalkBottomBar(
                         selectedTab = uiState.activeTab,
+                        nightModePreference = uiState.nightModePreference,
+                        onCycleNightMode = onCycleNightMode,
                         onSelectTab = onSelectTab,
                         onGoHome = { onSelectTab(CockpitTab.HOME) },
                     )
                 }
             }
         }
+    }
+
+    AnimatedVisibility(
+        visible = uiState.isReverseCameraActive,
+        enter = fadeIn(animationSpec = tween(150)),
+        exit = fadeOut(animationSpec = tween(150)),
+    ) {
+        ReverseCameraOverlay(
+            onDismiss = onDismissReverseCamera,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
     }
 }
 
@@ -797,8 +835,11 @@ private fun OpenHeadunitLauncherPreview() {
             onToggleHardwareDecoder = {},
             onToggleAudioSink = { _, _ -> },
             onSelectAudioCodec = {},
+            onSelectEqPreset = {},
+            onDismissReverseCamera = {},
             onSelectDriverPosition = {},
             onSelectNightMode = {},
+            onCycleNightMode = {},
             onToggleMicrophone = {},
             onToggleGpsSensor = {},
             onToggleAutoStartFraming = {},

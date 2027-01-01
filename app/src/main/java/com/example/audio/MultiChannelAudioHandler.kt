@@ -6,6 +6,7 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.media.audiofx.Equalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,15 @@ class MultiChannelAudioHandler(
     )
     val telemetry: StateFlow<Map<AudioSinkType, AudioChannelTelemetry>> = _telemetry.asStateFlow()
 
+    private val _eqPreset = MutableStateFlow(EqPreset.FLAT)
+    val eqPreset: StateFlow<EqPreset> = _eqPreset.asStateFlow()
+
+    private val _eqEffectAvailable = MutableStateFlow(true)
+    val eqEffectAvailable: StateFlow<Boolean> = _eqEffectAvailable.asStateFlow()
+
+    @Volatile
+    private var isDucked: Boolean = false
+
     private val players: Map<AudioSinkType, ChannelAudioPlayer> =
         AudioSinkType.entries.associateWith { sinkType ->
             ChannelAudioPlayer(
@@ -63,12 +73,32 @@ class MultiChannelAudioHandler(
                         current + (sinkType to update)
                     }
                 },
+                onEqAvailabilityChanged = { available ->
+                    if (sinkType == AudioSinkType.MEDIA) {
+                        _eqEffectAvailable.value = available
+                    }
+                },
                 onLog = onLog,
             )
         }
 
     init {
         applyConfigToPlayers(initialConfig)
+    }
+
+    fun setEqPreset(preset: EqPreset) {
+        _eqPreset.value = preset
+        players[AudioSinkType.MEDIA]?.setEqPreset(preset)
+        onLog(false, "EQ", "Equalizer preset set to ${preset.label}")
+    }
+
+    fun setDuckingEnabled(ducked: Boolean) {
+        if (isDucked == ducked) return
+        isDucked = ducked
+        val gain = if (ducked) DUCK_VOLUME_GAIN else 1.0f
+        players[AudioSinkType.MEDIA]?.setVolumeGain(gain)
+        players[AudioSinkType.NAVIGATION]?.setVolumeGain(gain)
+        onLog(false, "AUDIO", if (ducked) "Audio ducked for reverse camera (25%)" else "Audio volume restored (100%)")
     }
 
     fun updateConfig(newConfig: AudioSinkConfig) {
@@ -133,6 +163,7 @@ class MultiChannelAudioHandler(
         private val scope: CoroutineScope,
         private val onAck: () -> Unit,
         private val onTelemetryUpdate: (AudioChannelTelemetry) -> Unit,
+        private val onEqAvailabilityChanged: (Boolean) -> Unit,
         private val onLog: (Boolean, String, String) -> Unit,
     ) : Closeable {
 
@@ -145,6 +176,15 @@ class MultiChannelAudioHandler(
 
         @Volatile
         private var audioTrack: AudioTrack? = null
+
+        @Volatile
+        private var equalizer: Equalizer? = null
+
+        @Volatile
+        private var pendingEqPreset: EqPreset = EqPreset.FLAT
+
+        @Volatile
+        private var volumeGain: Float = 1.0f
 
         @Volatile
         private var aacDecoder: MediaCodec? = null
@@ -173,6 +213,22 @@ class MultiChannelAudioHandler(
             if (!isEnabled) {
                 scope.launch {
                     resourceMutex.withLock { releaseResourcesLocked() }
+                }
+            }
+        }
+
+        fun setEqPreset(preset: EqPreset) {
+            pendingEqPreset = preset
+            val eq = equalizer ?: return
+            applyEqPresetToEffect(eq, preset)
+        }
+
+        fun setVolumeGain(gain: Float) {
+            val safe = gain.coerceIn(0f, 1f)
+            volumeGain = safe
+            audioTrack?.let { track ->
+                if (track.state == AudioTrack.STATE_INITIALIZED) {
+                    runCatching { track.setVolume(safe) }
                 }
             }
         }
@@ -265,8 +321,12 @@ class MultiChannelAudioHandler(
                     .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                     .build()
                     .also {
+                        it.setVolume(volumeGain)
                         it.play()
                         audioTrack = it
+                        if (sinkType == AudioSinkType.MEDIA) {
+                            attachEqualizer(it.audioSessionId)
+                        }
                         onLog(
                             false,
                             "AUDIO",
@@ -276,6 +336,47 @@ class MultiChannelAudioHandler(
             }.onFailure { err ->
                 onLog(true, "AUDIO", "AudioTrack init failed (${sinkType.shortLabel}): ${err.message}")
             }.getOrNull()
+        }
+
+        private fun attachEqualizer(sessionId: Int) {
+            releaseEqualizerOnly()
+            if (sessionId == 0) {
+                onEqAvailabilityChanged(false)
+                return
+            }
+            runCatching {
+                Equalizer(0, sessionId).apply {
+                    enabled = true
+                    applyEqPresetToEffect(this, pendingEqPreset)
+                    equalizer = this
+                    onEqAvailabilityChanged(true)
+                }
+            }.onFailure { err ->
+                onEqAvailabilityChanged(false)
+                onLog(false, "EQ", "Platform Equalizer unavailable: ${err.message ?: err.javaClass.simpleName}")
+            }
+        }
+
+        private fun applyEqPresetToEffect(eq: Equalizer, preset: EqPreset) {
+            runCatching {
+                val bandCount = eq.numberOfBands.toInt()
+                if (bandCount <= 0) return
+                val range = eq.bandLevelRange ?: return
+                val centerFreqsHz = IntArray(bandCount) { band ->
+                    (eq.getCenterFreq(band.toShort()) / 1_000).coerceAtLeast(20)
+                }
+                val levelsMb = EqPreset.computeBandLevelsMb(
+                    preset = preset,
+                    bandCenterFreqHz = centerFreqsHz,
+                    minMb = range[0],
+                    maxMb = range[1],
+                )
+                for (band in 0 until bandCount) {
+                    eq.setBandLevel(band.toShort(), levelsMb[band])
+                }
+            }.onFailure { err ->
+                onLog(true, "EQ", "Failed applying EQ preset ${preset.label}: ${err.message}")
+            }
         }
 
         private fun decodeAacToPcm(aacFrame: ByteArray): ByteArray {
@@ -366,12 +467,21 @@ class MultiChannelAudioHandler(
         }
 
         private fun releaseAudioTrackOnly() {
+            releaseEqualizerOnly()
             val track = audioTrack
             audioTrack = null
             if (track != null) {
                 runCatching { track.pause() }
                 runCatching { track.flush() }
                 runCatching { track.release() }
+            }
+        }
+
+        private fun releaseEqualizerOnly() {
+            val eq = equalizer
+            equalizer = null
+            if (eq != null) {
+                runCatching { eq.release() }
             }
         }
 
@@ -422,5 +532,9 @@ class MultiChannelAudioHandler(
             private const val MAX_QUEUE_PACKETS = 64
             private const val CODEC_TIMEOUT_US = 5_000L
         }
+    }
+
+    companion object {
+        const val DUCK_VOLUME_GAIN = 0.25f
     }
 }

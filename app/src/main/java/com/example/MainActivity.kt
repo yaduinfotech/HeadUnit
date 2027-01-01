@@ -1,14 +1,21 @@
 package com.example
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.camera.ReverseGearIntentParser
 import com.example.ui.HeadunitViewModel
 import com.example.ui.OpenHeadunitScreen
 import com.example.ui.theme.OpenHeadunitTheme
@@ -17,19 +24,33 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: HeadunitViewModel by viewModels()
 
+    private val reverseGearReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            ReverseGearIntentParser.parseReverseState(intent)?.let { active ->
+                viewModel.setReverseCameraActive(active)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
+        val initialSystemNight = isSystemNightMode(resources.configuration)
+        viewModel.updateSystemNightMode(initialSystemNight)
+        applySystemBarStyle(isDark = initialSystemNight)
+
         if (savedInstanceState == null) {
             viewModel.handleIncomingIntent(intent)
         }
 
         setContent {
-            OpenHeadunitTheme {
-                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val isDarkDashboard = uiState.sensorTelemetry.isNightModeActive
+
+            LaunchedEffect(isDarkDashboard) {
+                applySystemBarStyle(isDark = isDarkDashboard)
+            }
+
+            OpenHeadunitTheme(isDarkTheme = isDarkDashboard) {
                 OpenHeadunitScreen(
                     uiState = uiState,
                     onSelectTab = viewModel::selectTab,
@@ -52,10 +73,13 @@ class MainActivity : ComponentActivity() {
                     onToggleHardwareDecoder = viewModel::setHardwareDecoderEnabled,
                     onToggleAudioSink = viewModel::toggleAudioSink,
                     onSelectAudioCodec = viewModel::selectAudioCodec,
+                    onSelectEqPreset = viewModel::selectEqPreset,
+                    onDismissReverseCamera = { viewModel.setReverseCameraActive(false) },
                     onResetSettings = viewModel::resetSettingsToDefaults,
                     onSelectFps = viewModel::setVideoFps,
                     onSelectDriverPosition = viewModel::setDriverPosition,
                     onSelectNightMode = viewModel::setNightModePreference,
+                    onCycleNightMode = viewModel::cycleNightModePreference,
                     onToggleMicrophone = viewModel::setMicrophoneEnabled,
                     onToggleGpsSensor = viewModel::setGpsSensorEnabled,
                     onToggleAutoStartFraming = viewModel::setAutoStartFraming,
@@ -67,9 +91,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter().apply {
+            ReverseGearIntentParser.SUPPORTED_ACTIONS.forEach { addAction(it) }
+        }
+        ContextCompat.registerReceiver(
+            this,
+            reverseGearReceiver,
+            filter,
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+    }
+
+    override fun onStop() {
+        runCatching { unregisterReceiver(reverseGearReceiver) }
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.refreshRuntimePermissions()
+        viewModel.updateSystemNightMode(isSystemNightMode(resources.configuration))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        viewModel.updateSystemNightMode(isSystemNightMode(newConfig))
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
@@ -83,5 +131,21 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         viewModel.handleIncomingIntent(intent)
+    }
+
+    private fun applySystemBarStyle(isDark: Boolean) {
+        val style = if (isDark) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            )
+        }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    private fun isSystemNightMode(config: Configuration): Boolean {
+        return (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
 }

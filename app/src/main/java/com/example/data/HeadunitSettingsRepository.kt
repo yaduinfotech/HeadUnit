@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.audio.AudioCodecFormat
 import com.example.audio.AudioSinkConfig
+import com.example.audio.EqPreset
 import com.example.protocol.DriverPosition
 import com.example.protocol.NightModePreference
 import com.example.ui.ConnectionMode
@@ -39,6 +40,7 @@ data class HeadunitSettings(
     val gpsSensorEnabled: Boolean = false,
     val autoStartFraming: Boolean = true,
     val lastUsbVidPid: String = "",
+    val eqPreset: EqPreset = EqPreset.FLAT,
 )
 
 /**
@@ -72,6 +74,10 @@ class HeadunitSettingsRepository(context: Context) {
         val fpsRaw = prefs[KEY_VIDEO_FPS] ?: VideoDecoderConfig.DEFAULT_FPS
         val fps = if (fpsRaw <= VideoDecoderConfig.FPS_30) VideoDecoderConfig.FPS_30 else VideoDecoderConfig.FPS_60
 
+        val eqPresetName = prefs[KEY_EQ_PRESET]
+        val eqPreset = EqPreset.entries.firstOrNull { it.name == eqPresetName }
+            ?: EqPreset.FLAT
+
         HeadunitSettings(
             connectionMode = mode,
             wifiHost = prefs[KEY_WIFI_HOST].orEmpty(),
@@ -94,6 +100,7 @@ class HeadunitSettingsRepository(context: Context) {
             gpsSensorEnabled = prefs[KEY_GPS_SENSOR_ENABLED] ?: false,
             autoStartFraming = prefs[KEY_AUTO_START_FRAMING] ?: true,
             lastUsbVidPid = prefs[KEY_LAST_USB_VID_PID].orEmpty(),
+            eqPreset = eqPreset,
         )
     }
 
@@ -164,6 +171,10 @@ class HeadunitSettingsRepository(context: Context) {
         dataStore.edit { it[KEY_LAST_USB_VID_PID] = vidPid.trim() }
     }
 
+    suspend fun setEqPreset(preset: EqPreset) {
+        dataStore.edit { it[KEY_EQ_PRESET] = preset.name }
+    }
+
     suspend fun resetToDefaults() {
         dataStore.edit { it.clear() }
     }
@@ -187,5 +198,6 @@ class HeadunitSettingsRepository(context: Context) {
         private val KEY_GPS_SENSOR_ENABLED = booleanPreferencesKey("gps_sensor_enabled")
         private val KEY_AUTO_START_FRAMING = booleanPreferencesKey("auto_start_framing")
         private val KEY_LAST_USB_VID_PID = stringPreferencesKey("last_usb_vid_pid")
+        private val KEY_EQ_PRESET = stringPreferencesKey("eq_preset")
     }
 }
