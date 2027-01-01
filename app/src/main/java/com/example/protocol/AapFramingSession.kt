@@ -106,6 +106,7 @@ class AapFramingSession(
         attemptedVersionFallback = false
         versionRxBytes = 0L
         versionRxSample.reset()
+        _sessionState.value = FramingSessionState.NegotiatingVersion(activeTransport.transportName)
 
         readerJob = scope.launch {
             runSessionLoop(activeTransport)

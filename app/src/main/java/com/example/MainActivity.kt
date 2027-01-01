@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
                     onRetryWifi = viewModel::retryWifiConnection,
                     onCancelWifiSearch = viewModel::cancelWifiSearch,
                     onConnectDiscoveredServer = viewModel::connectDiscoveredServer,
+                    onConnectManualWifi = viewModel::connectManualWifi,
                     onDisconnectWifi = viewModel::disconnectWifi,
                     onRetryProjection = viewModel::retryProjection,
                     onRegenerateCert = viewModel::regenerateTlsCertificate,

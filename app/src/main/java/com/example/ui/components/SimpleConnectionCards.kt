@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -91,6 +93,7 @@ fun SimpleConnectionStatusCard(
     onSecondaryAction: (() -> Unit)? = null,
     discoveredServers: List<DiscoveredHeadunitServer> = emptyList(),
     onSelectServer: ((DiscoveredHeadunitServer) -> Unit)? = null,
+    footerContent: (@Composable () -> Unit)? = null,
     cardTestTag: String = "simple_connection_card",
     modifier: Modifier = Modifier,
 ) {
@@ -124,7 +127,8 @@ fun SimpleConnectionStatusCard(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 28.dp, vertical = 24.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 28.dp, vertical = 20.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -273,6 +277,10 @@ fun SimpleConnectionStatusCard(
                             }
                         }
                     }
+                }
+                if (footerContent != null) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    footerContent()
                 }
             }
         }

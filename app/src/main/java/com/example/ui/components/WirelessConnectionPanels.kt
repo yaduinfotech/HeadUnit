@@ -44,6 +44,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.bluetooth.BtWirelessState
 import com.example.bluetooth.PairedBluetoothDevice
+import com.example.protocol.FramingSessionState
+import com.example.ui.handshakeStageLabel
 import com.example.ui.theme.TileIndigoBottom
 import com.example.ui.theme.TileIndigoTop
 import com.example.ui.theme.TileTealBottom
@@ -64,6 +66,8 @@ fun BluetoothConnectionPanel(
     onSelectDevice: (PairedBluetoothDevice) -> Unit,
     onCancelTrigger: () -> Unit,
     onOpenHotspot: () -> Unit,
+    framingState: FramingSessionState = FramingSessionState.Idle,
+    onRetryProjection: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -79,7 +83,11 @@ fun BluetoothConnectionPanel(
         }
         is BtWirelessState.Connecting -> "Connecting to ${wirelessState.deviceName}..."
         is BtWirelessState.ExchangingWifi -> "Sending Wi-Fi credentials to ${wirelessState.deviceName}..."
-        is BtWirelessState.WaitingForPhone -> "Waiting for ${wirelessState.deviceName} on port 5277..."
+        is BtWirelessState.WaitingForPhone -> if (framingState !is FramingSessionState.Idle) {
+            handshakeStageLabel(framingState)
+        } else {
+            "Waiting for ${wirelessState.deviceName} on port 5277..."
+        }
         is BtWirelessState.Error -> wirelessState.message
     }
 
@@ -133,12 +141,23 @@ fun BluetoothConnectionPanel(
                 )
             }
 
-            if (isBusy) {
+            if (isBusy && framingState !is FramingSessionState.Error) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(28.dp),
                     strokeWidth = 3.dp,
                     color = cs.primary,
                 )
+            }
+
+            if (framingState is FramingSessionState.Error) {
+                OutlinedButton(
+                    onClick = onRetryProjection,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("bluetooth_retry_session_button"),
+                ) {
+                    Text("Retry Handshake")
+                }
             }
 
             if (!hasPermission) {
@@ -293,6 +312,8 @@ fun HotspotConnectionPanel(
     onOpenSystemHotspotSettings: () -> Unit,
     onStartListenerOnly: () -> Unit,
     onOpenBluetooth: () -> Unit,
+    framingState: FramingSessionState = FramingSessionState.Idle,
+    onRetryProjection: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -301,15 +322,23 @@ fun HotspotConnectionPanel(
         HotspotServerState.Idle -> "Hotspot Server Ready"
         HotspotServerState.Starting -> "Starting Hotspot..."
         is HotspotServerState.Listening -> "Listening on Port ${hotspotState.credentials.port}"
-        is HotspotServerState.ClientConnected -> "Phone Connected"
+        is HotspotServerState.ClientConnected -> if (framingState is FramingSessionState.Error) {
+            "Session Error"
+        } else {
+            "Phone Connected"
+        }
         is HotspotServerState.Error -> "Hotspot Unavailable"
     }
 
     val statusText = when (hotspotState) {
-        HotspotServerState.Idle -> "Create a local hotspot and accept phone connections on port 5277"
+        HotspotServerState.Idle -> "Create a local hotspot or listen on port 5277 over existing Wi-Fi"
         HotspotServerState.Starting -> "Configuring Local-Only Hotspot and TCP server..."
         is HotspotServerState.Listening -> "Connect phone to the network below or trigger via Bluetooth"
-        is HotspotServerState.ClientConnected -> "Connected from ${hotspotState.remoteIp}"
+        is HotspotServerState.ClientConnected -> if (framingState !is FramingSessionState.Idle) {
+            "${hotspotState.remoteIp}: ${handshakeStageLabel(framingState)}"
+        } else {
+            "Connected from ${hotspotState.remoteIp}"
+        }
         is HotspotServerState.Error -> hotspotState.message
     }
 
@@ -448,7 +477,21 @@ fun HotspotConnectionPanel(
                     }
                 }
 
-                if (hotspotState is HotspotServerState.Error) {
+                if (hotspotState is HotspotServerState.ClientConnected && framingState is FramingSessionState.Error) {
+                    Button(
+                        onClick = onRetryProjection,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("hotspot_retry_session_button"),
+                    ) {
+                        Text("Retry Handshake")
+                    }
+                }
+
+                val listenerActive = hotspotState is HotspotServerState.Listening ||
+                    hotspotState is HotspotServerState.ClientConnected ||
+                    (hotspotState is HotspotServerState.Error && hotspotState.tcpListenerActive)
+                if (!listenerActive) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -461,15 +504,13 @@ fun HotspotConnectionPanel(
                         ) {
                             Text("Hotspot Settings")
                         }
-                        if (!hotspotState.tcpListenerActive) {
-                            OutlinedButton(
-                                onClick = onStartListenerOnly,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("hotspot_listen_only_button"),
-                            ) {
-                                Text("Listen Port 5277")
-                            }
+                        OutlinedButton(
+                            onClick = onStartListenerOnly,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("hotspot_listen_only_button"),
+                        ) {
+                            Text("Listen Port 5277")
                         }
                     }
                 }

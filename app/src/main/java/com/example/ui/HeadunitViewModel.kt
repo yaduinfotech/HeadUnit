@@ -238,6 +238,7 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     private val activeAudioSessions = mutableMapOf<Int, Int>()
     private var autoStartedUsb = false
     private var autoStartedWifi = false
+    private var lastStartedTcpConnectionId = -1L
     private var wifiAutoAttemptedThisCycle = false
     private var usbAutoAttemptedThisCycle = false
     private var fullscreenAutoOpenedForSession = false
@@ -650,9 +651,11 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                         viewModelScope.launch { settingsRepository.setWifiEndpoint(state.host, state.port) }
                     }
                     _wifiSearchError.value = null
-                    if (_autoStartFraming.value && !autoStartedWifi && framingSession.sessionState.value !is FramingSessionState.Active) {
+                    val isNewSocket = state.connectionId != lastStartedTcpConnectionId
+                    if (_autoStartFraming.value && (isNewSocket || !autoStartedWifi)) {
                         autoStartedWifi = true
-                        sharedLogger(false, "AAP", "Auto-starting framing session over Wi-Fi TCP")
+                        lastStartedTcpConnectionId = state.connectionId
+                        sharedLogger(false, "AAP", "Auto-starting framing session over Wi-Fi TCP (#${state.connectionId})")
                         framingSession.start(tcpClient)
                     }
                 } else {
@@ -1170,6 +1173,26 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         _lastWifiPort.value = server.port
         viewModelScope.launch { settingsRepository.setWifiEndpoint(server.host, server.port) }
         tcpClient.connect(host = server.host, port = server.port)
+    }
+
+    fun connectManualWifi(host: String, port: Int = TcpHeadunitClient.DEFAULT_PORT) {
+        val trimmed = host.trim()
+        if (!TcpHeadunitClient.isValidHost(trimmed)) {
+            _wifiSearchError.value = "Enter a valid IP address or host (e.g. 192.168.43.1 or 127.0.0.1)."
+            return
+        }
+        if (port !in 1..65535) {
+            _wifiSearchError.value = "Port must be between 1 and 65535."
+            return
+        }
+        wifiAutoAttemptedThisCycle = true
+        stopWifiDiscoveryInternal()
+        _wifiSearchError.value = null
+        _lastWifiHost.value = trimmed
+        _lastWifiPort.value = port
+        viewModelScope.launch { settingsRepository.setWifiEndpoint(trimmed, port) }
+        sharedLogger(false, "WIFI", "Direct TCP connect to $trimmed:$port")
+        tcpClient.connect(host = trimmed, port = port)
     }
 
     fun disconnectWifi() {

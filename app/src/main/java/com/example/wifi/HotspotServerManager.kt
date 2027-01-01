@@ -18,6 +18,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.Closeable
@@ -93,7 +94,10 @@ class HotspotServerManager(
     private var acceptJob: Job? = null
 
     val currentCredentials: HotspotCredentials?
-        get() = activeCredentials
+        get() = activeCredentials?.let { creds ->
+            val refreshed = resolveHotspotIpv4(getLocalIpv4Candidates())
+            creds.copy(hostIp = refreshed).also { activeCredentials = it }
+        }
 
     fun requiredPermissions(): Array<String> = requiredHotspotPermissions(Build.VERSION.SDK_INT)
 
@@ -212,7 +216,11 @@ class HotspotServerManager(
                 }
                 serverSocket = ss
 
-                val refreshedIp = resolveHotspotIpv4(getLocalIpv4Candidates())
+                val refreshedIp = if (hotspotActive) {
+                    awaitApIpv4()
+                } else {
+                    resolveHotspotIpv4(getLocalIpv4Candidates())
+                }
                 val liveCreds = creds.copy(hostIp = refreshedIp)
                 activeCredentials = liveCreds
 
@@ -295,6 +303,18 @@ class HotspotServerManager(
         if (resetState) {
             _state.value = HotspotServerState.Idle
         }
+    }
+
+    private suspend fun awaitApIpv4(): String {
+        repeat(9) {
+            val candidates = getLocalIpv4Candidates()
+            val hasApInterface = candidates.any { (name, _) ->
+                name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap")
+            }
+            if (hasApInterface) return resolveHotspotIpv4(candidates)
+            delay(200L)
+        }
+        return resolveHotspotIpv4(getLocalIpv4Candidates())
     }
 
     private fun getLocalIpv4Candidates(): List<Pair<String, String>> {

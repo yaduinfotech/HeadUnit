@@ -72,6 +72,14 @@ class WirelessAndHotspotTest {
     }
 
     @Test
+    fun rfcommCodec_buildWifiVersionResponse_encodesMajorAndMinor() {
+        val bytes = AaWirelessRfcommCodec.buildWifiVersionResponse(major = 1, minor = 0)
+        val fields = ProtoWireReader.parse(bytes)
+        assertEquals(1, fields[1]?.firstOrNull()?.asInt())
+        assertEquals(0, fields[2]?.firstOrNull()?.asInt())
+    }
+
+    @Test
     fun hotspotIpv4_prefersApInterfacesThenWlanThenFallback() {
         assertEquals(
             "192.168.49.1",

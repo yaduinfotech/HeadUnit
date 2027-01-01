@@ -35,6 +35,7 @@ sealed interface TcpConnectionState {
         val port: Int,
         val localAddress: String,
         val tcpNoDelay: Boolean,
+        val connectionId: Long = 0L,
     ) : TcpConnectionState
 
     data class Error(
@@ -130,6 +131,7 @@ class TcpHeadunitClient(
                         port = port,
                         localAddress = localAddr,
                         tcpNoDelay = candidate.tcpNoDelay,
+                        connectionId = generation,
                     )
                     onLog(false, "TCP", "Connected to $trimmedHost:$port from $localAddr (TCP_NODELAY=true)")
                 } catch (ce: CancellationException) {
@@ -184,6 +186,7 @@ class TcpHeadunitClient(
                         port = port,
                         localAddress = localAddr,
                         tcpNoDelay = runCatching { connectedSocket.tcpNoDelay }.getOrDefault(false),
+                        connectionId = generation,
                     )
                     onLog(false, "TCP", "Attached live socket to $host:$port from $localAddr")
                 } catch (e: IOException) {

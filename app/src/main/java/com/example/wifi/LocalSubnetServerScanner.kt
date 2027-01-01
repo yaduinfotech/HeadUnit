@@ -177,8 +177,8 @@ class LocalSubnetServerScanner(
 
     companion object {
         const val MAX_CONCURRENT_PROBES = 24
-        const val PRIORITY_TIMEOUT_MS = 450
-        const val SUBNET_TIMEOUT_MS = 320
+        const val PRIORITY_TIMEOUT_MS = 800
+        const val SUBNET_TIMEOUT_MS = 380
 
         val COMMON_HOTSPOT_GATEWAYS: List<String> = listOf(
             "192.168.43.1", // Android portable Wi-Fi hotspot default

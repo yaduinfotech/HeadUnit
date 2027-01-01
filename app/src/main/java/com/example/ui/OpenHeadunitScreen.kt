@@ -34,11 +34,19 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.audio.AudioCodecFormat
@@ -86,6 +94,7 @@ fun OpenHeadunitScreen(
     onRetryWifi: () -> Unit,
     onCancelWifiSearch: () -> Unit,
     onConnectDiscoveredServer: (DiscoveredHeadunitServer) -> Unit,
+    onConnectManualWifi: (String, Int) -> Unit,
     onDisconnectWifi: () -> Unit,
     onRetryProjection: () -> Unit,
     onRegenerateCert: () -> Unit,
@@ -265,9 +274,17 @@ fun OpenHeadunitScreen(
     }
 
     val openSystemHotspotSettings: () -> Unit = {
-        runCatching {
-            val intent = Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
+        val openedTether = runCatching {
+            val tetherIntent = Intent("android.settings.TETHER_SETTINGS")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(tetherIntent)
+        }.isSuccess
+        if (!openedTether) {
+            runCatching {
+                val intent = Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            }
         }
     }
 
@@ -472,6 +489,7 @@ fun OpenHeadunitScreen(
                                 onRetryWifi = onRetryWifi,
                                 onCancelWifiSearch = onCancelWifiSearch,
                                 onConnectDiscoveredServer = onConnectDiscoveredServer,
+                                onConnectManualWifi = onConnectManualWifi,
                                 onDisconnectWifi = onDisconnectWifi,
                                 onRequestBluetoothPermission = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -590,6 +608,7 @@ fun OpenHeadunitScreen(
                                 onRetryWifi = onRetryWifi,
                                 onCancelWifiSearch = onCancelWifiSearch,
                                 onConnectDiscoveredServer = onConnectDiscoveredServer,
+                                onConnectManualWifi = onConnectManualWifi,
                                 onDisconnectWifi = onDisconnectWifi,
                                 onRequestBluetoothPermission = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -651,6 +670,7 @@ private fun SimpleTabContent(
     onRetryWifi: () -> Unit,
     onCancelWifiSearch: () -> Unit,
     onConnectDiscoveredServer: (DiscoveredHeadunitServer) -> Unit,
+    onConnectManualWifi: (String, Int) -> Unit,
     onDisconnectWifi: () -> Unit,
     onRequestBluetoothPermission: () -> Unit,
     onRefreshBluetooth: () -> Unit,
@@ -696,6 +716,52 @@ private fun SimpleTabContent(
                 onSecondaryAction = view.onSecondaryAction,
                 discoveredServers = uiState.discoveredServers,
                 onSelectServer = onConnectDiscoveredServer,
+                footerContent = if (uiState.tcpConnectionState is TcpConnectionState.Idle ||
+                    uiState.tcpConnectionState is TcpConnectionState.Error
+                ) {
+                    {
+                        var manualHost by rememberSaveable(uiState.lastWifiHost) {
+                            mutableStateOf(uiState.lastWifiHost.ifBlank { "192.168.43.1" })
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = manualHost,
+                                    onValueChange = { manualHost = it },
+                                    label = { Text("Direct IP") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("wifi_manual_host_input"),
+                                )
+                                TextButton(
+                                    onClick = { onConnectManualWifi(manualHost, uiState.lastWifiPort) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("wifi_manual_connect_button"),
+                                ) {
+                                    Text("Connect")
+                                }
+                            }
+                            TextButton(
+                                onClick = { onConnectManualWifi("127.0.0.1", uiState.lastWifiPort) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("wifi_localhost_connect_button"),
+                            ) {
+                                Text("Use localhost (127.0.0.1:${uiState.lastWifiPort})")
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
                 cardTestTag = "wifi_simple_card",
                 modifier = Modifier.fillMaxSize(),
             )
@@ -836,6 +902,8 @@ private fun SimpleTabContent(
                 onSelectDevice = onConnectPairedBluetooth,
                 onCancelTrigger = onCancelBluetoothTrigger,
                 onOpenHotspot = { onSelectTab(CockpitTab.HOTSPOT) },
+                framingState = uiState.framingSessionState,
+                onRetryProjection = onRetryProjection,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -850,6 +918,8 @@ private fun SimpleTabContent(
                 onOpenSystemHotspotSettings = onOpenSystemHotspotSettings,
                 onStartListenerOnly = onStartHotspotListenerOnly,
                 onOpenBluetooth = { onSelectTab(CockpitTab.BLUETOOTH) },
+                framingState = uiState.framingSessionState,
+                onRetryProjection = onRetryProjection,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1103,6 +1173,7 @@ private fun OpenHeadunitLauncherPreview() {
             onRetryWifi = {},
             onCancelWifiSearch = {},
             onConnectDiscoveredServer = {},
+            onConnectManualWifi = { _, _ -> },
             onDisconnectWifi = {},
             onRetryProjection = {},
             onRegenerateCert = {},

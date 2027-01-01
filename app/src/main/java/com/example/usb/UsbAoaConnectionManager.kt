@@ -92,6 +92,12 @@ class UsbAoaConnectionManager(
     private var receiverRegistered = false
 
     @Volatile
+    private var systemReceiverRegistered = false
+
+    @Volatile
+    private var consecutiveInstantReadErrors = 0
+
+    @Volatile
     private var activeDevice: UsbDevice? = null
 
     @Volatile
@@ -183,20 +189,36 @@ class UsbAoaConnectionManager(
         }
     }
 
+    private val permissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != actionUsbPermission) return
+            handlePermissionResult(intent, intent.extractUsbDevice())
+        }
+    }
+
     fun start() {
         if (!receiverRegistered) {
-            val filter = IntentFilter().apply {
-                addAction(actionUsbPermission)
+            val permFilter = IntentFilter(actionUsbPermission)
+            ContextCompat.registerReceiver(
+                appContext,
+                permissionReceiver,
+                permFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            receiverRegistered = true
+        }
+        if (!systemReceiverRegistered) {
+            val systemFilter = IntentFilter().apply {
                 addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
                 addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             }
             ContextCompat.registerReceiver(
                 appContext,
                 usbReceiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED,
+                systemFilter,
+                ContextCompat.RECEIVER_EXPORTED,
             )
-            receiverRegistered = true
+            systemReceiverRegistered = true
         }
 
         if (_isUsbHostSupported.value) {
@@ -315,7 +337,32 @@ class UsbAoaConnectionManager(
             readMutex.withLock {
                 val conn = activeConnection ?: return@withLock -1
                 val endpoint = bulkInEndpoint ?: return@withLock -1
-                conn.bulkTransfer(endpoint, buffer, buffer.size, timeoutMs)
+                val device = activeDevice ?: return@withLock -1
+                val startMs = System.nanoTime() / 1_000_000L
+                val result = conn.bulkTransfer(endpoint, buffer, buffer.size, timeoutMs)
+                if (result >= 0) {
+                    consecutiveInstantReadErrors = 0
+                    return@withLock result
+                }
+                // Android UsbDeviceConnection.bulkTransfer() returns -1 for BOTH idle timeouts
+                // and disconnects. Treat timeout/transient -1 as 0 while the device stays attached.
+                val stillAttached = isDeviceStillAttached(device.deviceId)
+                if (!stillAttached || activeConnection == null) {
+                    return@withLock -1
+                }
+                val elapsedMs = (System.nanoTime() / 1_000_000L) - startMs
+                val looksLikeTimeout = timeoutMs > 0 && elapsedMs >= (timeoutMs - 60).coerceAtLeast(10)
+                if (looksLikeTimeout) {
+                    consecutiveInstantReadErrors = 0
+                    return@withLock 0
+                }
+                consecutiveInstantReadErrors += 1
+                if (consecutiveInstantReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                    log(LogSeverity.ERROR, "USB", "Bulk IN failed $consecutiveInstantReadErrors times in a row")
+                    return@withLock -1
+                }
+                delay(20L)
+                0
             }
         }
     }
@@ -347,8 +394,12 @@ class UsbAoaConnectionManager(
         reenumerationTimeoutJob?.cancel()
         activeHandshakeJob?.cancel()
         if (receiverRegistered) {
-            runCatching { appContext.unregisterReceiver(usbReceiver) }
+            runCatching { appContext.unregisterReceiver(permissionReceiver) }
             receiverRegistered = false
+        }
+        if (systemReceiverRegistered) {
+            runCatching { appContext.unregisterReceiver(usbReceiver) }
+            systemReceiverRegistered = false
         }
         val conn = activeConnection
         val iface = activeInterface
@@ -532,6 +583,9 @@ class UsbAoaConnectionManager(
                 }
             }
 
+            // Brief settle pause before ACCESSORY_START improves reliability on OEM USB stacks.
+            delay(50L)
+
             // Step 3: Request 53 — ACCESSORY_START
             _connectionState.value = UsbConnectionState.Handshaking(
                 device = snapshot,
@@ -618,6 +672,7 @@ class UsbAoaConnectionManager(
             activeInterface = candidate.usbInterface
             bulkInEndpoint = candidate.inEndpoint
             bulkOutEndpoint = candidate.outEndpoint
+            consecutiveInstantReadErrors = 0
 
             val inDesc = candidate.inEndpoint.toDescriptor()
             val outDesc = candidate.outEndpoint.toDescriptor()
@@ -794,9 +849,18 @@ class UsbAoaConnectionManager(
         }
     }
 
+    private fun isDeviceStillAttached(deviceId: Int): Boolean {
+        val manager = usbManager ?: return false
+        return manager.deviceList.values.any { it.deviceId == deviceId }
+    }
+
     private data class BulkInterfacePair(
         val usbInterface: UsbInterface,
         val inEndpoint: UsbEndpoint,
         val outEndpoint: UsbEndpoint,
     )
+
+    companion object {
+        private const val MAX_CONSECUTIVE_READ_ERRORS = 10
+    }
 }

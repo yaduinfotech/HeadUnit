@@ -103,6 +103,13 @@ object AaWirelessRfcommCodec {
         }.toByteArray()
     }
 
+    fun buildWifiVersionResponse(major: Int = 1, minor: Int = 0): ByteArray {
+        return ProtoWireWriter().apply {
+            writeVarintField(1, major)
+            writeVarintField(2, minor)
+        }.toByteArray()
+    }
+
     fun parseWifiConnectStatus(payload: ByteArray): Int {
         return ProtoWireReader.parse(payload)[1]?.firstOrNull()?.asInt() ?: 0
     }
@@ -178,8 +185,8 @@ class BluetoothWirelessConnector(
             _state.value = BtWirelessState.Error("Grant Bluetooth permission to connect.")
             return
         }
-        if (credentials.ssid.isBlank()) {
-            _state.value = BtWirelessState.Error("Start Hotspot first so Wi-Fi info can be shared.")
+        if (credentials.hostIp.isBlank()) {
+            _state.value = BtWirelessState.Error("Start Hotspot or Port 5277 listener first.")
             return
         }
 
@@ -194,9 +201,7 @@ class BluetoothWirelessConnector(
                 val adapter = manager?.adapter
                     ?: throw IOException("Bluetooth adapter unavailable")
                 val remote = adapter.getRemoteDevice(device.address)
-                socket = remote.createRfcommSocketToServiceRecord(AaWirelessRfcommCodec.AA_WIRELESS_UUID)
-                activeSocket = socket
-                socket.connect()
+                socket = openRfcommWithFallback(remote) { active -> activeSocket = active }
 
                 _state.value = BtWirelessState.ExchangingWifi(device.name)
                 val out = socket.outputStream
@@ -214,13 +219,28 @@ class BluetoothWirelessConnector(
                 while (rounds++ < MAX_RFCOMM_EXCHANGES) {
                     val frame = AaWirelessRfcommCodec.readFrame(input) ?: break
                     when (frame.messageId) {
-                        AaWirelessRfcommCodec.MSG_WIFI_INFO_REQUEST -> {
+                        AaWirelessRfcommCodec.MSG_WIFI_VERSION_REQUEST -> {
                             sendRfcomm(
                                 out = out,
-                                messageId = AaWirelessRfcommCodec.MSG_WIFI_INFO_RESPONSE,
-                                body = AaWirelessRfcommCodec.buildWifiInfoResponse(credentials),
+                                messageId = AaWirelessRfcommCodec.MSG_WIFI_VERSION_RESPONSE,
+                                body = AaWirelessRfcommCodec.buildWifiVersionResponse(),
                             )
-                            onLog(false, "BT", "Sent WifiInfoResponse (SSID=${credentials.ssid})")
+                            onLog(false, "BT", "Replied WifiVersionResponse (1.0)")
+                        }
+
+                        AaWirelessRfcommCodec.MSG_WIFI_INFO_REQUEST -> {
+                            if (credentials.ssid.isNotBlank()) {
+                                sendRfcomm(
+                                    out = out,
+                                    messageId = AaWirelessRfcommCodec.MSG_WIFI_INFO_RESPONSE,
+                                    body = AaWirelessRfcommCodec.buildWifiInfoResponse(credentials),
+                                )
+                                onLog(false, "BT", "Sent WifiInfoResponse (SSID=${credentials.ssid})")
+                            } else {
+                                onLog(true, "BT", "Phone requested Wi-Fi credentials — start Local-Only Hotspot first")
+                                _state.value = BtWirelessState.Error("Start Local-Only Hotspot so Wi-Fi credentials can be sent.")
+                                return@launch
+                            }
                         }
 
                         AaWirelessRfcommCodec.MSG_WIFI_START_RESPONSE -> {
@@ -275,6 +295,26 @@ class BluetoothWirelessConnector(
     override fun close() {
         cancelConnection(resetState = true)
         scope.cancel()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openRfcommWithFallback(
+        remote: android.bluetooth.BluetoothDevice,
+        onSocketCreated: (BluetoothSocket) -> Unit,
+    ): BluetoothSocket {
+        val secure = remote.createRfcommSocketToServiceRecord(AaWirelessRfcommCodec.AA_WIRELESS_UUID)
+        onSocketCreated(secure)
+        try {
+            secure.connect()
+            return secure
+        } catch (e: IOException) {
+            runCatching { secure.close() }
+            onLog(false, "BT", "Secure RFCOMM failed (${e.message}); trying insecure channel")
+        }
+        val insecure = remote.createInsecureRfcommSocketToServiceRecord(AaWirelessRfcommCodec.AA_WIRELESS_UUID)
+        onSocketCreated(insecure)
+        insecure.connect()
+        return insecure
     }
 
     private fun sendRfcomm(out: OutputStream, messageId: Int, body: ByteArray) {
