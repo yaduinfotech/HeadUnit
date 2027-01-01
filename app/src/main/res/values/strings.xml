@@ -1,0 +1,99 @@
+<resources>
+    <string name="app_name">OpenHeadunit</string>
+    <string name="app_subtitle">AOA 2.0 &amp; Wi-Fi Receiver</string>
+    <string name="step_badge_label">STEP 4 • AUDIO &amp; SETTINGS</string>
+    <string name="usb_host_supported">USB HOST READY</string>
+    <string name="usb_host_unsupported">USB HOST UNAVAILABLE</string>
+
+    <string name="tab_connection">Connection</string>
+    <string name="tab_projection">Projection</string>
+    <string name="tab_settings">Settings</string>
+    <string name="mode_usb">USB AOA</string>
+    <string name="mode_wifi">Wi-Fi TCP</string>
+
+    <string name="status_idle">Awaiting USB Device</string>
+    <string name="status_idle_detail">Connect an Android phone via USB OTG to begin AOA 2.0 negotiation.</string>
+    <string name="status_permission_required">Permission Required</string>
+    <string name="status_handshaking">AOA Handshake Active</string>
+    <string name="status_waiting_reenumeration">Re-enumerating Device</string>
+    <string name="status_waiting_reenumeration_detail">Phone accepted request 53 and is switching to Google AOA VID 0x18D1.</string>
+    <string name="status_connected">Accessory Mode Connected</string>
+    <string name="status_error">USB Connection Error</string>
+
+    <string name="wifi_status_idle">Wi-Fi Client Ready</string>
+    <string name="wifi_status_idle_detail">Start Android Auto Head Unit Server on your phone (port 5277) and connect below.</string>
+    <string name="wifi_status_connecting">Connecting TCP Socket</string>
+    <string name="wifi_status_connected">TCP Socket Connected</string>
+    <string name="wifi_status_error">Wi-Fi Connection Error</string>
+
+    <string name="action_scan_usb">Scan USB Bus</string>
+    <string name="action_connect_aoa">Start AOA Handshake</string>
+    <string name="action_open_endpoints">Open Endpoints</string>
+    <string name="action_request_permission">Grant USB Access</string>
+    <string name="action_disconnect">Disconnect &amp; Release</string>
+    <string name="action_clear_log">Clear</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_connect_wifi">Connect TCP</string>
+    <string name="action_start_discovery">Discover mDNS</string>
+    <string name="action_stop_discovery">Stop Scan</string>
+    <string name="action_start_framing">Start TLS Handshake</string>
+    <string name="action_send_ping">Send Ping</string>
+    <string name="action_stop_framing">Close Framing</string>
+    <string name="action_regenerate_cert">Regenerate Cert</string>
+
+    <string name="section_devices">Attached USB Devices</string>
+    <string name="section_endpoints">Active Bulk Endpoints</string>
+    <string name="section_handshake_config">AOA 2.0 Handshake Options</string>
+    <string name="section_diagnostics">Protocol Event Log</string>
+    <string name="section_wifi_server">Head Unit Server (TCP)</string>
+    <string name="section_mdns_servers">mDNS Discovered Servers</string>
+    <string name="section_tls_keystore">Device TLS Keystore (PKCS12)</string>
+    <string name="section_framing_layer">AAP Framing &amp; TLS Multiplexer</string>
+
+    <string name="option_aoa_audio_mode">Send AOA 2.0 Audio Mode (Req 58)</string>
+    <string name="option_aoa_audio_mode_desc">Requests 2-ch 16-bit PCM USB audio routing before ACCESSORY_START.</string>
+
+    <string name="hint_server_ip">Phone IP address (e.g. 192.168.43.1)</string>
+    <string name="hint_server_port">Port</string>
+    <string name="empty_devices_title">No Android USB devices detected</string>
+    <string name="empty_devices_body">Plug a phone into the head unit USB host port or tap Scan USB Bus to re-query UsbManager.</string>
+    <string name="empty_mdns_body">No _android-auto._tcp / _aap._tcp servers advertising yet. You can also enter the phone IP manually.</string>
+    <string name="empty_log_body">No protocol events recorded yet.</string>
+    <string name="framing_no_transport">Connect USB AOA or Wi-Fi TCP to negotiate protocol version &amp; TLS 1.2 framing.</string>
+    <string name="framing_ready_hint">Transport open. Start Version (0x0001) + TLS Handshake (0x0003) on Channel 0.</string>
+
+    <string name="badge_aoa_mode">AOA MODE</string>
+    <string name="badge_needs_switch">PHONE VID</string>
+    <string name="badge_perm_ok">PERM OK</string>
+    <string name="badge_perm_needed">NO PERM</string>
+    <string name="badge_tls_ready">PKCS12 READY</string>
+    <string name="badge_tls_encrypted">TLS 1.2 ACTIVE</string>
+    <string name="badge_mdns_scanning">SCANNING</string>
+
+    <string name="label_interface">Interface</string>
+    <string name="label_protocol">Protocol</string>
+    <string name="label_bulk_in">Bulk IN</string>
+    <string name="label_bulk_out">Bulk OUT</string>
+    <string name="label_max_packet">Max Pkt</string>
+    <string name="label_vid_pid">VID:PID</string>
+    <string name="label_connected_count">%1$d attached</string>
+    <string name="label_unknown_device">USB Device</string>
+    <string name="label_unknown_vendor">Unknown Vendor</string>
+    <string name="label_endpoints_ready_note">Bulk IN/OUT transport is live and ready for AAP framing.</string>
+    <string name="label_cert_fingerprint">SHA-256</string>
+    <string name="label_cert_validity">Valid Until</string>
+    <string name="label_cert_subject">Subject</string>
+    <string name="label_cert_algorithm">Key / Store</string>
+    <string name="step_roadmap_note">All 4 receiver modules active: USB AOA 2.0, Wi-Fi TCP/TLS framing, H.264 MediaCodec &amp; touch back-channel, multi-channel AudioTrack &amp; persistent Settings.</string>
+    <string name="error_invalid_host">Enter a valid IP address or hostname.</string>
+    <string name="error_invalid_port">Port must be between 1 and 65535.</string>
+
+    <string name="cd_status_icon">Connection status indicator</string>
+    <string name="cd_usb_device_icon">Attached USB device</string>
+    <string name="cd_wifi_icon">Wi-Fi TCP head unit server</string>
+    <string name="cd_refresh_usb">Scan USB bus for connected devices</string>
+    <string name="cd_clear_log">Clear diagnostic event log</string>
+    <string name="cd_toggle_audio_mode">Toggle AOA 2.0 audio mode control transfer</string>
+    <string name="cd_disconnect_usb">Disconnect active transport session</string>
+    <string name="cd_regenerate_cert">Regenerate on-device self-signed TLS certificate</string>
+</resources>

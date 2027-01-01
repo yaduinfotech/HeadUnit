@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Google Android Open Accessory (AOA 1.0 / 2.0) re-enumerated device IDs (VID 0x18D1 = 6353) -->
+    <usb-device vendor-id="6353" product-id="11520" /> <!-- 0x18D1:0x2D00 AOA -->
+    <usb-device vendor-id="6353" product-id="11521" /> <!-- 0x18D1:0x2D01 AOA + ADB -->
+    <usb-device vendor-id="6353" product-id="11522" /> <!-- 0x18D1:0x2D02 AOA Audio -->
+    <usb-device vendor-id="6353" product-id="11523" /> <!-- 0x18D1:0x2D03 AOA Audio + ADB -->
+    <usb-device vendor-id="6353" product-id="11524" /> <!-- 0x18D1:0x2D04 AOA Accessory Audio -->
+    <usb-device vendor-id="6353" product-id="11525" /> <!-- 0x18D1:0x2D05 AOA Accessory Audio + ADB -->
+
+    <!-- Common Android OEM vendor IDs (decimal) to trigger initial AOA handshake on plug-in -->
+    <usb-device vendor-id="6353" />  <!-- Google (0x18D1) -->
+    <usb-device vendor-id="1256" />  <!-- Samsung (0x04E8) -->
+    <usb-device vendor-id="10864" /> <!-- OnePlus (0x2A70) -->
+    <usb-device vendor-id="8921" />  <!-- OPPO / Realme (0x22D9) -->
+    <usb-device vendor-id="10007" /> <!--Xiaomi (0x2717) -->
+    <usb-device vendor-id="8888" />  <!-- Motorola (0x22B8) -->
+    <usb-device vendor-id="4046" />  <!-- Sony (0x0FCE) -->
+    <usb-device vendor-id="4100" />  <!-- LG Electronics (0x1004) -->
+    <usb-device vendor-id="2996" />  <!-- HTC (0x0BB4) -->
+    <usb-device vendor-id="4817" />  <!-- Huawei / Honor (0x12D1) -->
+    <usb-device vendor-id="2821" />  <!-- ASUS (0x0B05) -->
+    <usb-device vendor-id="11669" /> <!-- Vivo (0x2D95) -->
+    <usb-device vendor-id="3725" />  <!-- MediaTek (0x0E8D) -->
+    <usb-device vendor-id="1478" />  <!-- Qualcomm (0x05C6) -->
+    <usb-device vendor-id="6092" />  <!-- Lenovo (0x17EF) -->
+</resources>

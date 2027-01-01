@@ -1,0 +1,811 @@
+package com.example.ui
+
+import android.Manifest
+import android.view.MotionEvent
+import android.view.Surface
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.example.audio.AudioCodecFormat
+import com.example.audio.AudioSinkType
+import com.example.protocol.DriverPosition
+import com.example.protocol.FramingSessionState
+import com.example.protocol.NightModePreference
+import com.example.ui.components.CoolwalkBottomBar
+import com.example.ui.components.CoolwalkLeftRail
+import com.example.ui.components.HurLauncherHomeScreen
+import com.example.ui.components.ProjectionSurfacePanel
+import com.example.ui.components.SettingsCategory
+import com.example.ui.components.SettingsCategoryDetailPanel
+import com.example.ui.components.SettingsCategoryListPanel
+import com.example.ui.components.SimpleConnectionStatusCard
+import com.example.ui.components.SimpleProjectionStandbyCard
+import com.example.ui.theme.OledBlack
+import com.example.ui.theme.OpenHeadunitTheme
+import com.example.ui.theme.TileOrangeBottom
+import com.example.ui.theme.TileOrangeTop
+import com.example.ui.theme.TilePurpleBottom
+import com.example.ui.theme.TilePurpleTop
+import com.example.usb.UsbConnectionState
+import com.example.video.VideoDecoderState
+import com.example.video.VideoResolution
+import com.example.wifi.DiscoveredHeadunitServer
+import com.example.wifi.TcpConnectionState
+
+@Composable
+fun OpenHeadunitScreen(
+    uiState: HeadunitUiState,
+    onSelectTab: (CockpitTab) -> Unit,
+    onSetFullscreenProjection: (Boolean) -> Unit,
+    onSelectMode: (ConnectionMode) -> Unit,
+    onRetryUsb: () -> Unit,
+    onDisconnectUsb: () -> Unit,
+    onToggleAudioMode: (Boolean) -> Unit,
+    onRetryWifi: () -> Unit,
+    onCancelWifiSearch: () -> Unit,
+    onConnectDiscoveredServer: (DiscoveredHeadunitServer) -> Unit,
+    onDisconnectWifi: () -> Unit,
+    onRetryProjection: () -> Unit,
+    onRegenerateCert: () -> Unit,
+    onSurfaceReady: (Surface) -> Unit,
+    onSurfaceDestroyed: () -> Unit,
+    onProjectionTouch: (MotionEvent, Int, Int) -> Boolean,
+    onSelectResolution: (VideoResolution) -> Unit,
+    onSelectFps: (Int) -> Unit,
+    onStepDpi: (Int) -> Unit,
+    onToggleHardwareDecoder: (Boolean) -> Unit,
+    onToggleAudioSink: (AudioSinkType, Boolean) -> Unit,
+    onSelectAudioCodec: (AudioCodecFormat) -> Unit,
+    onSelectDriverPosition: (DriverPosition) -> Unit,
+    onSelectNightMode: (NightModePreference) -> Unit,
+    onToggleMicrophone: (Boolean) -> Unit,
+    onToggleGpsSensor: (Boolean) -> Unit,
+    onToggleAutoStartFraming: (Boolean) -> Unit,
+    onRefreshPermissions: () -> Unit,
+    onTriggerVoiceAssistant: () -> Unit,
+    onResetSettings: () -> Unit,
+    onExitApp: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isUsbConnected = uiState.connectionState is UsbConnectionState.Connected
+    val isWifiConnected = uiState.tcpConnectionState is TcpConnectionState.Connected
+    val isSessionActive = uiState.framingSessionState is FramingSessionState.Active
+    val isDecodingVideo = uiState.videoDecoderState is VideoDecoderState.Decoding
+
+    // Runtime permission launchers for dangerous Android permissions (Play-policy compliant)
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onRefreshPermissions()
+        onToggleMicrophone(granted)
+    }
+
+    val gpsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onRefreshPermissions()
+        onToggleGpsSensor(granted)
+    }
+
+    val handleMicToggle: (Boolean) -> Unit = { enable ->
+        if (enable && !uiState.microphoneTelemetry.permissionGranted) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            onToggleMicrophone(enable)
+        }
+    }
+
+    val handleGpsToggle: (Boolean) -> Unit = { enable ->
+        if (enable && !uiState.sensorTelemetry.gpsPermissionGranted) {
+            gpsPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        } else {
+            onToggleGpsSensor(enable)
+        }
+    }
+
+    var selectedSettingsCategory by rememberSaveable { mutableStateOf(SettingsCategory.DISPLAY) }
+    var compactSettingsDetailOpen by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(
+        enabled = uiState.isFullscreenProjection ||
+            (uiState.activeTab == CockpitTab.SETTINGS && compactSettingsDetailOpen) ||
+            uiState.activeTab != CockpitTab.HOME,
+    ) {
+        when {
+            uiState.isFullscreenProjection -> onSetFullscreenProjection(false)
+            uiState.activeTab == CockpitTab.SETTINGS && compactSettingsDetailOpen ->
+                compactSettingsDetailOpen = false
+            else -> onSelectTab(CockpitTab.HOME)
+        }
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = OledBlack,
+        contentWindowInsets = WindowInsets.safeDrawing,
+    ) { innerPadding ->
+        if (uiState.activeTab == CockpitTab.HOME) {
+            HurLauncherHomeScreen(
+                isUsbConnected = isUsbConnected,
+                isWifiConnected = isWifiConnected,
+                isDecodingVideo = isDecodingVideo,
+                onOpenProjection = { onSelectTab(CockpitTab.PROJECTION) },
+                onOpenUsb = { onSelectTab(CockpitTab.USB) },
+                onOpenWifi = { onSelectTab(CockpitTab.WIFI) },
+                onOpenSettings = { onSelectTab(CockpitTab.SETTINGS) },
+                onExitApp = onExitApp,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            )
+            return@Scaffold
+        }
+
+        if (uiState.isFullscreenProjection && uiState.activeTab == CockpitTab.PROJECTION) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                ProjectionSurfacePanel(
+                    config = uiState.videoConfig,
+                    decoderState = uiState.videoDecoderState,
+                    touchTelemetry = uiState.touchTelemetry,
+                    isFullscreen = true,
+                    onToggleFullscreen = { onSetFullscreenProjection(false) },
+                    onSurfaceReady = onSurfaceReady,
+                    onSurfaceDestroyed = onSurfaceDestroyed,
+                    onTouchEvent = onProjectionTouch,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            return@Scaffold
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(OledBlack)
+                .padding(innerPadding),
+        ) {
+            val isWide = maxWidth >= 680.dp
+
+            if (isWide) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(end = 12.dp, top = 8.dp, bottom = 8.dp),
+                ) {
+                    CoolwalkLeftRail(
+                        selectedTab = uiState.activeTab,
+                        isTransportConnected = isUsbConnected || isWifiConnected,
+                        isSessionActive = isSessionActive,
+                        batteryPercent = uiState.sensorTelemetry.batteryPercent,
+                        isCharging = uiState.sensorTelemetry.isCharging,
+                        onSelectTab = onSelectTab,
+                        onTriggerVoiceAssistant = onTriggerVoiceAssistant,
+                        onGoHome = { onSelectTab(CockpitTab.HOME) },
+                    )
+
+                    if (uiState.activeTab == CockpitTab.SETTINGS) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1.18f)
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 16.dp),
+                            ) {
+                                SettingsCategoryListPanel(
+                                    selectedCategory = selectedSettingsCategory,
+                                    connectionMode = uiState.connectionMode,
+                                    videoConfig = uiState.videoConfig,
+                                    audioConfig = uiState.audioSinkConfig,
+                                    nightModePreference = uiState.nightModePreference,
+                                    microphoneTelemetry = uiState.microphoneTelemetry,
+                                    autoStartFraming = uiState.autoStartFraming,
+                                    onSelectCategory = { selectedSettingsCategory = it },
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(0.88f)
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 16.dp),
+                            ) {
+                                SettingsCategoryDetailPanel(
+                                    category = selectedSettingsCategory,
+                                    showBackButton = false,
+                                    onBackClick = {},
+                                    connectionMode = uiState.connectionMode,
+                                    videoConfig = uiState.videoConfig,
+                                    aoaAudioModeEnabled = uiState.requestAudioModeEnabled,
+                                    audioConfig = uiState.audioSinkConfig,
+                                    driverPosition = uiState.driverPosition,
+                                    nightModePreference = uiState.nightModePreference,
+                                    microphoneTelemetry = uiState.microphoneTelemetry,
+                                    sensorTelemetry = uiState.sensorTelemetry,
+                                    autoStartFraming = uiState.autoStartFraming,
+                                    openChannels = uiState.openChannels,
+                                    tlsCertInfo = uiState.tlsCertificateInfo,
+                                    isGeneratingCert = uiState.isGeneratingCert,
+                                    onSelectMode = onSelectMode,
+                                    onSelectResolution = onSelectResolution,
+                                    onSelectFps = onSelectFps,
+                                    onStepDpi = onStepDpi,
+                                    onToggleHardwareDecoder = onToggleHardwareDecoder,
+                                    onToggleAoaAudioMode = onToggleAudioMode,
+                                    onToggleSink = onToggleAudioSink,
+                                    onSelectCodec = onSelectAudioCodec,
+                                    onSelectDriverPosition = onSelectDriverPosition,
+                                    onSelectNightMode = onSelectNightMode,
+                                    onToggleMicrophone = handleMicToggle,
+                                    onToggleGpsSensor = handleGpsToggle,
+                                    onToggleAutoStartFraming = onToggleAutoStartFraming,
+                                    onRegenerateCert = onRegenerateCert,
+                                    onResetDefaults = onResetSettings,
+                                )
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .padding(bottom = 4.dp),
+                        ) {
+                            SimpleTabContent(
+                                uiState = uiState,
+                                onSelectTab = onSelectTab,
+                                onSetFullscreenProjection = onSetFullscreenProjection,
+                                onRetryUsb = onRetryUsb,
+                                onDisconnectUsb = onDisconnectUsb,
+                                onRetryWifi = onRetryWifi,
+                                onCancelWifiSearch = onCancelWifiSearch,
+                                onConnectDiscoveredServer = onConnectDiscoveredServer,
+                                onDisconnectWifi = onDisconnectWifi,
+                                onRetryProjection = onRetryProjection,
+                                onSurfaceReady = onSurfaceReady,
+                                onSurfaceDestroyed = onSurfaceDestroyed,
+                                onProjectionTouch = onProjectionTouch,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (uiState.activeTab == CockpitTab.SETTINGS) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                        ) {
+                            if (compactSettingsDetailOpen) {
+                                SettingsCategoryDetailPanel(
+                                    category = selectedSettingsCategory,
+                                    showBackButton = true,
+                                    onBackClick = { compactSettingsDetailOpen = false },
+                                    connectionMode = uiState.connectionMode,
+                                    videoConfig = uiState.videoConfig,
+                                    aoaAudioModeEnabled = uiState.requestAudioModeEnabled,
+                                    audioConfig = uiState.audioSinkConfig,
+                                    driverPosition = uiState.driverPosition,
+                                    nightModePreference = uiState.nightModePreference,
+                                    microphoneTelemetry = uiState.microphoneTelemetry,
+                                    sensorTelemetry = uiState.sensorTelemetry,
+                                    autoStartFraming = uiState.autoStartFraming,
+                                    openChannels = uiState.openChannels,
+                                    tlsCertInfo = uiState.tlsCertificateInfo,
+                                    isGeneratingCert = uiState.isGeneratingCert,
+                                    onSelectMode = onSelectMode,
+                                    onSelectResolution = onSelectResolution,
+                                    onSelectFps = onSelectFps,
+                                    onStepDpi = onStepDpi,
+                                    onToggleHardwareDecoder = onToggleHardwareDecoder,
+                                    onToggleAoaAudioMode = onToggleAudioMode,
+                                    onToggleSink = onToggleAudioSink,
+                                    onSelectCodec = onSelectAudioCodec,
+                                    onSelectDriverPosition = onSelectDriverPosition,
+                                    onSelectNightMode = onSelectNightMode,
+                                    onToggleMicrophone = handleMicToggle,
+                                    onToggleGpsSensor = handleGpsToggle,
+                                    onToggleAutoStartFraming = onToggleAutoStartFraming,
+                                    onRegenerateCert = onRegenerateCert,
+                                    onResetDefaults = onResetSettings,
+                                )
+                            } else {
+                                SettingsCategoryListPanel(
+                                    selectedCategory = null,
+                                    connectionMode = uiState.connectionMode,
+                                    videoConfig = uiState.videoConfig,
+                                    audioConfig = uiState.audioSinkConfig,
+                                    nightModePreference = uiState.nightModePreference,
+                                    microphoneTelemetry = uiState.microphoneTelemetry,
+                                    autoStartFraming = uiState.autoStartFraming,
+                                    onSelectCategory = { cat ->
+                                        selectedSettingsCategory = cat
+                                        compactSettingsDetailOpen = true
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                        ) {
+                            SimpleTabContent(
+                                uiState = uiState,
+                                onSelectTab = onSelectTab,
+                                onSetFullscreenProjection = onSetFullscreenProjection,
+                                onRetryUsb = onRetryUsb,
+                                onDisconnectUsb = onDisconnectUsb,
+                                onRetryWifi = onRetryWifi,
+                                onCancelWifiSearch = onCancelWifiSearch,
+                                onConnectDiscoveredServer = onConnectDiscoveredServer,
+                                onDisconnectWifi = onDisconnectWifi,
+                                onRetryProjection = onRetryProjection,
+                                onSurfaceReady = onSurfaceReady,
+                                onSurfaceDestroyed = onSurfaceDestroyed,
+                                onProjectionTouch = onProjectionTouch,
+                            )
+                        }
+                    }
+
+                    CoolwalkBottomBar(
+                        selectedTab = uiState.activeTab,
+                        onSelectTab = onSelectTab,
+                        onGoHome = { onSelectTab(CockpitTab.HOME) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SimpleTabContent(
+    uiState: HeadunitUiState,
+    onSelectTab: (CockpitTab) -> Unit,
+    onSetFullscreenProjection: (Boolean) -> Unit,
+    onRetryUsb: () -> Unit,
+    onDisconnectUsb: () -> Unit,
+    onRetryWifi: () -> Unit,
+    onCancelWifiSearch: () -> Unit,
+    onConnectDiscoveredServer: (DiscoveredHeadunitServer) -> Unit,
+    onDisconnectWifi: () -> Unit,
+    onRetryProjection: () -> Unit,
+    onSurfaceReady: (Surface) -> Unit,
+    onSurfaceDestroyed: () -> Unit,
+    onProjectionTouch: (MotionEvent, Int, Int) -> Boolean,
+) {
+    when (uiState.activeTab) {
+        CockpitTab.WIFI -> {
+            val view = resolveWifiCardModel(
+                tcpState = uiState.tcpConnectionState,
+                framingState = uiState.framingSessionState,
+                isScanning = uiState.isMdnsScanning,
+                searchError = uiState.wifiSearchError,
+                onRetryWifi = onRetryWifi,
+                onCancelWifiSearch = onCancelWifiSearch,
+                onDisconnectWifi = onDisconnectWifi,
+                onRetryProjection = onRetryProjection,
+                onOpenProjection = { onSelectTab(CockpitTab.PROJECTION) },
+            )
+            SimpleConnectionStatusCard(
+                icon = Icons.Rounded.Wifi,
+                gradientTop = TilePurpleTop,
+                gradientBottom = TilePurpleBottom,
+                phase = view.phase,
+                headline = view.headline,
+                statusText = view.statusText,
+                primaryActionLabel = view.primaryLabel,
+                primaryActionTag = "wifi_primary_action",
+                onPrimaryAction = view.onPrimaryAction,
+                secondaryActionLabel = view.secondaryLabel,
+                secondaryActionTag = "wifi_secondary_action",
+                onSecondaryAction = view.onSecondaryAction,
+                discoveredServers = uiState.discoveredServers,
+                onSelectServer = onConnectDiscoveredServer,
+                cardTestTag = "wifi_simple_card",
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        CockpitTab.USB -> {
+            val view = resolveUsbCardModel(
+                isUsbHostSupported = uiState.isUsbHostSupported,
+                usbState = uiState.connectionState,
+                framingState = uiState.framingSessionState,
+                attachedDeviceName = uiState.attachedDevices.firstOrNull()?.productLabel,
+                onRetryUsb = onRetryUsb,
+                onDisconnectUsb = onDisconnectUsb,
+                onRetryProjection = onRetryProjection,
+                onOpenProjection = { onSelectTab(CockpitTab.PROJECTION) },
+            )
+            SimpleConnectionStatusCard(
+                icon = Icons.Rounded.Usb,
+                gradientTop = TileOrangeTop,
+                gradientBottom = TileOrangeBottom,
+                phase = view.phase,
+                headline = view.headline,
+                statusText = view.statusText,
+                primaryActionLabel = view.primaryLabel,
+                primaryActionTag = "usb_primary_action",
+                onPrimaryAction = view.onPrimaryAction,
+                secondaryActionLabel = view.secondaryLabel,
+                secondaryActionTag = "usb_secondary_action",
+                onSecondaryAction = view.onSecondaryAction,
+                cardTestTag = "usb_simple_card",
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        CockpitTab.PROJECTION -> {
+            val isUsbConnected = uiState.connectionState is UsbConnectionState.Connected
+            val isWifiConnected = uiState.tcpConnectionState is TcpConnectionState.Connected
+            val isSessionActive = uiState.framingSessionState is FramingSessionState.Active
+            val isDecodingVideo = uiState.videoDecoderState is VideoDecoderState.Decoding
+            val decoderError = uiState.videoDecoderState as? VideoDecoderState.Error
+            val framingError = uiState.framingSessionState as? FramingSessionState.Error
+            val isHandshaking = uiState.framingSessionState is FramingSessionState.NegotiatingVersion ||
+                uiState.framingSessionState is FramingSessionState.TlsHandshake
+
+            when {
+                decoderError != null -> {
+                    SimpleProjectionStandbyCard(
+                        phase = SimpleConnectionPhase.ERROR,
+                        headline = "Projection Error",
+                        statusText = decoderError.message,
+                        showConnectButtons = false,
+                        showFullscreenButton = false,
+                        onConnectWifi = { onSelectTab(CockpitTab.WIFI) },
+                        onConnectUsb = { onSelectTab(CockpitTab.USB) },
+                        onRetry = onRetryProjection,
+                        onEnterFullscreen = { onSetFullscreenProjection(true) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                isSessionActive || isDecodingVideo -> {
+                    ProjectionSurfacePanel(
+                        config = uiState.videoConfig,
+                        decoderState = uiState.videoDecoderState,
+                        touchTelemetry = uiState.touchTelemetry,
+                        isFullscreen = false,
+                        onToggleFullscreen = { onSetFullscreenProjection(true) },
+                        onSurfaceReady = onSurfaceReady,
+                        onSurfaceDestroyed = onSurfaceDestroyed,
+                        onTouchEvent = onProjectionTouch,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                framingError != null -> {
+                    SimpleProjectionStandbyCard(
+                        phase = SimpleConnectionPhase.ERROR,
+                        headline = "Connection Error",
+                        statusText = framingError.message,
+                        showConnectButtons = false,
+                        showFullscreenButton = false,
+                        onConnectWifi = { onSelectTab(CockpitTab.WIFI) },
+                        onConnectUsb = { onSelectTab(CockpitTab.USB) },
+                        onRetry = onRetryProjection,
+                        onEnterFullscreen = { onSetFullscreenProjection(true) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                isUsbConnected || isWifiConnected || isHandshaking -> {
+                    SimpleProjectionStandbyCard(
+                        phase = SimpleConnectionPhase.CONNECTING,
+                        headline = "Starting Android Auto",
+                        statusText = "Preparing display stream...",
+                        showConnectButtons = false,
+                        showFullscreenButton = false,
+                        onConnectWifi = { onSelectTab(CockpitTab.WIFI) },
+                        onConnectUsb = { onSelectTab(CockpitTab.USB) },
+                        onRetry = onRetryProjection,
+                        onEnterFullscreen = { onSetFullscreenProjection(true) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                else -> {
+                    SimpleProjectionStandbyCard(
+                        phase = SimpleConnectionPhase.IDLE,
+                        headline = "Not Connected",
+                        statusText = "Choose Wi-Fi or USB to start Android Auto",
+                        showConnectButtons = true,
+                        showFullscreenButton = false,
+                        onConnectWifi = { onSelectTab(CockpitTab.WIFI) },
+                        onConnectUsb = { onSelectTab(CockpitTab.USB) },
+                        onRetry = onRetryProjection,
+                        onEnterFullscreen = { onSetFullscreenProjection(true) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+
+        CockpitTab.HOME,
+        CockpitTab.SETTINGS,
+        -> Unit
+    }
+}
+
+private data class ConnectionCardUiModel(
+    val phase: SimpleConnectionPhase,
+    val headline: String,
+    val statusText: String,
+    val primaryLabel: String?,
+    val onPrimaryAction: (() -> Unit)?,
+    val secondaryLabel: String? = null,
+    val onSecondaryAction: (() -> Unit)? = null,
+)
+
+private fun resolveWifiCardModel(
+    tcpState: TcpConnectionState,
+    framingState: FramingSessionState,
+    isScanning: Boolean,
+    searchError: String?,
+    onRetryWifi: () -> Unit,
+    onCancelWifiSearch: () -> Unit,
+    onDisconnectWifi: () -> Unit,
+    onRetryProjection: () -> Unit,
+    onOpenProjection: () -> Unit,
+): ConnectionCardUiModel {
+    return when (tcpState) {
+        is TcpConnectionState.Connected -> when (framingState) {
+            is FramingSessionState.Error -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.ERROR,
+                headline = "Session Error",
+                statusText = framingState.message,
+                primaryLabel = "Retry",
+                onPrimaryAction = onRetryProjection,
+                secondaryLabel = "Disconnect",
+                onSecondaryAction = onDisconnectWifi,
+            )
+
+            is FramingSessionState.Active -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.CONNECTED,
+                headline = "Connected",
+                statusText = "Android Auto is ready",
+                primaryLabel = "Disconnect",
+                onPrimaryAction = onDisconnectWifi,
+                secondaryLabel = "Open",
+                onSecondaryAction = onOpenProjection,
+            )
+
+            else -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.CONNECTING,
+                headline = "Starting Android Auto",
+                statusText = "Finishing secure connection...",
+                primaryLabel = "Cancel",
+                onPrimaryAction = onDisconnectWifi,
+            )
+        }
+
+        is TcpConnectionState.Connecting -> ConnectionCardUiModel(
+            phase = SimpleConnectionPhase.CONNECTING,
+            headline = "Connecting",
+            statusText = "Connecting to ${tcpState.host}...",
+            primaryLabel = "Cancel",
+            onPrimaryAction = onCancelWifiSearch,
+        )
+
+        is TcpConnectionState.Error -> ConnectionCardUiModel(
+            phase = SimpleConnectionPhase.ERROR,
+            headline = "Connection Failed",
+            statusText = tcpState.message,
+            primaryLabel = "Retry",
+            onPrimaryAction = onRetryWifi,
+        )
+
+        TcpConnectionState.Idle -> when {
+            isScanning -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.SEARCHING,
+                headline = "Searching Wi-Fi",
+                statusText = "Looking for Head Unit Server...",
+                primaryLabel = "Cancel",
+                onPrimaryAction = onCancelWifiSearch,
+            )
+
+            searchError != null -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.ERROR,
+                headline = "No Server Found",
+                statusText = searchError,
+                primaryLabel = "Retry",
+                onPrimaryAction = onRetryWifi,
+            )
+
+            else -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.IDLE,
+                headline = "Wi-Fi Ready",
+                statusText = "Start Head Unit Server on your phone",
+                primaryLabel = "Search",
+                onPrimaryAction = onRetryWifi,
+            )
+        }
+    }
+}
+
+private fun resolveUsbCardModel(
+    isUsbHostSupported: Boolean,
+    usbState: UsbConnectionState,
+    framingState: FramingSessionState,
+    attachedDeviceName: String?,
+    onRetryUsb: () -> Unit,
+    onDisconnectUsb: () -> Unit,
+    onRetryProjection: () -> Unit,
+    onOpenProjection: () -> Unit,
+): ConnectionCardUiModel {
+    if (!isUsbHostSupported) {
+        return ConnectionCardUiModel(
+            phase = SimpleConnectionPhase.ERROR,
+            headline = "USB Host Unavailable",
+            statusText = "This device does not support USB OTG host mode.",
+            primaryLabel = null,
+            onPrimaryAction = null,
+        )
+    }
+
+    return when (usbState) {
+        is UsbConnectionState.Connected -> when (framingState) {
+            is FramingSessionState.Error -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.ERROR,
+                headline = "Session Error",
+                statusText = framingState.message,
+                primaryLabel = "Retry",
+                onPrimaryAction = onRetryProjection,
+                secondaryLabel = "Disconnect",
+                onSecondaryAction = onDisconnectUsb,
+            )
+
+            is FramingSessionState.Active -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.CONNECTED,
+                headline = "Connected",
+                statusText = usbState.device.productLabel,
+                primaryLabel = "Disconnect",
+                onPrimaryAction = onDisconnectUsb,
+                secondaryLabel = "Open",
+                onSecondaryAction = onOpenProjection,
+            )
+
+            else -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.CONNECTING,
+                headline = "Starting Android Auto",
+                statusText = "Finishing secure connection...",
+                primaryLabel = "Cancel",
+                onPrimaryAction = onDisconnectUsb,
+            )
+        }
+
+        is UsbConnectionState.PermissionRequired -> ConnectionCardUiModel(
+            phase = SimpleConnectionPhase.CONNECTING,
+            headline = "Allow USB Access",
+            statusText = "Approve the prompt for ${usbState.device.productLabel}",
+            primaryLabel = "Retry",
+            onPrimaryAction = onRetryUsb,
+        )
+
+        is UsbConnectionState.Handshaking -> ConnectionCardUiModel(
+            phase = SimpleConnectionPhase.CONNECTING,
+            headline = "Connecting USB",
+            statusText = "Switching phone to Android Auto mode...",
+            primaryLabel = "Cancel",
+            onPrimaryAction = onDisconnectUsb,
+        )
+
+        is UsbConnectionState.WaitingForReenumeration -> ConnectionCardUiModel(
+            phase = SimpleConnectionPhase.CONNECTING,
+            headline = "Connecting USB",
+            statusText = "Waiting for phone to reconnect...",
+            primaryLabel = "Cancel",
+            onPrimaryAction = onDisconnectUsb,
+        )
+
+        is UsbConnectionState.Error -> ConnectionCardUiModel(
+            phase = SimpleConnectionPhase.ERROR,
+            headline = "Connection Failed",
+            statusText = usbState.message,
+            primaryLabel = "Retry",
+            onPrimaryAction = onRetryUsb,
+        )
+
+        UsbConnectionState.Idle -> if (attachedDeviceName != null) {
+            ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.CONNECTING,
+                headline = "Phone Detected",
+                statusText = "Connecting to $attachedDeviceName...",
+                primaryLabel = "Retry",
+                onPrimaryAction = onRetryUsb,
+            )
+        } else {
+            ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.SEARCHING,
+                headline = "Waiting for USB",
+                statusText = "Plug in your phone with a data cable",
+                primaryLabel = "Retry",
+                onPrimaryAction = onRetryUsb,
+            )
+        }
+    }
+}
+
+@Preview(showBackground = true, widthDp = 960, heightDp = 480, backgroundColor = 0xFF000000)
+@Composable
+private fun OpenHeadunitLauncherPreview() {
+    OpenHeadunitTheme {
+        OpenHeadunitScreen(
+            uiState = HeadunitUiState(activeTab = CockpitTab.HOME, isUsbHostSupported = true),
+            onSelectTab = {},
+            onSetFullscreenProjection = {},
+            onSelectMode = {},
+            onRetryUsb = {},
+            onDisconnectUsb = {},
+            onToggleAudioMode = {},
+            onRetryWifi = {},
+            onCancelWifiSearch = {},
+            onConnectDiscoveredServer = {},
+            onDisconnectWifi = {},
+            onRetryProjection = {},
+            onRegenerateCert = {},
+            onSurfaceReady = {},
+            onSurfaceDestroyed = {},
+            onProjectionTouch = { _, _, _ -> false },
+            onSelectResolution = {},
+            onSelectFps = {},
+            onStepDpi = {},
+            onToggleHardwareDecoder = {},
+            onToggleAudioSink = { _, _ -> },
+            onSelectAudioCodec = {},
+            onSelectDriverPosition = {},
+            onSelectNightMode = {},
+            onToggleMicrophone = {},
+            onToggleGpsSensor = {},
+            onToggleAutoStartFraming = {},
+            onRefreshPermissions = {},
+            onTriggerVoiceAssistant = {},
+            onResetSettings = {},
+            onExitApp = {},
+        )
+    }
+}

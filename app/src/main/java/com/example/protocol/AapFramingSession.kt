@@ -1,0 +1,544 @@
+package com.example.protocol
+
+import com.example.input.ProtoWireReader
+import com.example.protocol.tls.AapTlsEngine
+import com.example.protocol.tls.DeviceTlsKeystoreManager
+import com.example.transport.ProjectionTransport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import javax.net.ssl.SSLEngineResult
+
+/**
+ * Multiplexed Android Auto framing and TLS 1.2 session running over any [ProjectionTransport]
+ * (USB AOA bulk endpoints from Step 1 or Wi-Fi TCP port 5277 from Step 2).
+ *
+ * Handshake sequence on Channel 0 (Control):
+ * 1. Sends `VERSION_REQUEST (0x0001)` and parses `VERSION_RESPONSE (0x0002)`.
+ * 2. Executes framed TLS 1.2 handshake using `SSL_HANDSHAKE (0x0003)` via [AapTlsEngine].
+ * 3. Transitions to [FramingSessionState.Active] and demultiplexes incoming encrypted frames
+ *    into [incomingMessages] for Video, Audio, Touch Input, and Sensor channels (Steps 3–4).
+ */
+class AapFramingSession(
+    private val keystoreManager: DeviceTlsKeystoreManager,
+    private val serviceDiscoveryConfigProvider: () -> ServiceDiscoveryConfig = { ServiceDiscoveryConfig() },
+    private val onLog: (isError: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> },
+) : Closeable {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writeMutex = Mutex()
+    private val reassembler = AapFrameCodec.FrameReassembler()
+
+    private val _sessionState = MutableStateFlow<FramingSessionState>(FramingSessionState.Idle)
+    val sessionState: StateFlow<FramingSessionState> = _sessionState.asStateFlow()
+
+    private val _channelStats = MutableStateFlow<Map<Int, ChannelTelemetry>>(emptyMap())
+    val channelStats: StateFlow<Map<Int, ChannelTelemetry>> = _channelStats.asStateFlow()
+
+    private val _openChannels = MutableStateFlow<Set<Int>>(emptySet())
+    val openChannels: StateFlow<Set<Int>> = _openChannels.asStateFlow()
+
+    private val _incomingMessages = MutableSharedFlow<AapMessage>(extraBufferCapacity = 64)
+    val incomingMessages: SharedFlow<AapMessage> = _incomingMessages.asSharedFlow()
+
+    @Volatile
+    private var transport: ProjectionTransport? = null
+
+    @Volatile
+    private var tlsEngine: AapTlsEngine? = null
+
+    @Volatile
+    private var negotiatedVersion: AapProtocolVersion? = null
+
+    private var readerJob: Job? = null
+    private var pendingReadBuffer = ByteArray(0)
+
+    fun start(activeTransport: ProjectionTransport) {
+        if (!activeTransport.isOpen) {
+            _sessionState.value = FramingSessionState.Error("Underlying transport is not open.")
+            return
+        }
+
+        stopSession(sendByeBye = false)
+        transport = activeTransport
+        reassembler.reset()
+        pendingReadBuffer = ByteArray(0)
+        _channelStats.value = emptyMap()
+        _openChannels.value = setOf(AapChannelId.CONTROL)
+        negotiatedVersion = null
+
+        readerJob = scope.launch {
+            runSessionLoop(activeTransport)
+        }
+    }
+
+    fun stopSession(sendByeBye: Boolean = true) {
+        val currentTransport = transport
+        val isEncrypted = _sessionState.value is FramingSessionState.Active
+        if (sendByeBye && currentTransport != null && currentTransport.isOpen) {
+            scope.launch {
+                runCatching {
+                    sendMessage(
+                        channelId = AapChannelId.CONTROL,
+                        messageId = AapControlMessageId.BYEBYE_REQUEST,
+                        body = ByteArray(0),
+                        isControl = false,
+                        encrypt = isEncrypted,
+                    )
+                }
+            }
+        }
+
+        readerJob?.cancel()
+        readerJob = null
+        tlsEngine?.close()
+        tlsEngine = null
+        transport = null
+        reassembler.reset()
+        pendingReadBuffer = ByteArray(0)
+        _openChannels.value = emptySet()
+        if (_sessionState.value !is FramingSessionState.Idle) {
+            _sessionState.value = FramingSessionState.Closed
+        }
+    }
+
+    suspend fun sendPing(): Boolean {
+        val isEncrypted = _sessionState.value is FramingSessionState.Active
+        val timestampPayload = ByteArray(8)
+        val nowMs = System.currentTimeMillis()
+        for (i in 0 until 8) {
+            timestampPayload[i] = ((nowMs ushr (56 - i * 8)) and 0xFF).toByte()
+        }
+        val sent = sendMessage(
+            channelId = AapChannelId.CONTROL,
+            messageId = AapControlMessageId.PING_REQUEST,
+            body = timestampPayload,
+            isControl = false,
+            encrypt = isEncrypted,
+        )
+        if (sent) {
+            onLog(false, "AAP", "Sent PING_REQUEST (0x000B) encrypted=$isEncrypted")
+        }
+        return sent
+    }
+
+    suspend fun sendVoiceSessionRequest(start: Boolean = true): Boolean {
+        if (_sessionState.value !is FramingSessionState.Active) return false
+        val body = AapServiceDiscoveryBuilder.buildVoiceSessionRequest(start)
+        val sent = sendMessage(
+            channelId = AapChannelId.CONTROL,
+            messageId = AapControlMessageId.VOICE_SESSION_REQUEST,
+            body = body,
+            isControl = false,
+            encrypt = true,
+        )
+        if (sent) {
+            onLog(false, "AAP", "Sent VOICE_SESSION_REQUEST (${if (start) "START" else "STOP"})")
+        }
+        return sent
+    }
+
+    suspend fun sendMessage(
+        channelId: Int,
+        messageId: Int,
+        body: ByteArray,
+        isControl: Boolean = false,
+        encrypt: Boolean = _sessionState.value is FramingSessionState.Active,
+    ): Boolean {
+        val activeTransport = transport ?: return false
+        if (!activeTransport.isOpen) return false
+
+        val plainPayload = AapFrameCodec.prependMessageId(messageId, body)
+        val wirePayload = if (encrypt) {
+            val engine = tlsEngine ?: run {
+                onLog(true, "TLS", "Cannot encrypt frame: TLS engine not active")
+                return false
+            }
+            engine.encrypt(plainPayload)
+        } else {
+            plainPayload
+        }
+
+        val frames = AapFrameCodec.fragmentMessage(
+            channelId = channelId,
+            payload = wirePayload,
+            isControl = isControl,
+            isEncrypted = encrypt,
+        )
+
+        return writeMutex.withLock {
+            for (frame in frames) {
+                val encoded = AapFrameCodec.encodeFrame(frame.header, frame.payload)
+                val written = activeTransport.write(encoded)
+                if (written < 0) {
+                    onLog(true, "AAP", "Write failed on ${AapChannelId.displayName(channelId)}")
+                    return@withLock false
+                }
+                recordTx(channelId, encoded.size.toLong())
+            }
+            true
+        }
+    }
+
+    override fun close() {
+        stopSession(sendByeBye = false)
+        scope.cancel()
+    }
+
+    private suspend fun runSessionLoop(activeTransport: ProjectionTransport) {
+        try {
+            _sessionState.value = FramingSessionState.NegotiatingVersion(activeTransport.transportName)
+            onLog(false, "AAP", "Sending VERSION_REQUEST (0x0001) over ${activeTransport.transportName}")
+
+            val versionReq = AapFrameCodec.encodeVersionRequest()
+            val reqFrames = AapFrameCodec.fragmentMessage(
+                channelId = AapChannelId.CONTROL,
+                payload = versionReq,
+                isControl = false,
+                isEncrypted = false,
+            )
+            writeMutex.withLock {
+                for (frame in reqFrames) {
+                    val wire = AapFrameCodec.encodeFrame(frame.header, frame.payload)
+                    if (activeTransport.write(wire) < 0) {
+                        throw IllegalStateException("Failed writing VERSION_REQUEST to ${activeTransport.transportName}")
+                    }
+                    recordTx(AapChannelId.CONTROL, wire.size.toLong())
+                }
+            }
+
+            while (scope.isActive && activeTransport.isOpen) {
+                val rawFrame = readNextFrame(activeTransport) ?: continue
+                recordRx(
+                    rawFrame.header.channelId,
+                    (rawFrame.header.headerSizeBytes + rawFrame.payload.size).toLong(),
+                )
+
+                val assembled = reassembler.push(rawFrame) ?: continue
+                val plaintext = if (rawFrame.header.isEncrypted) {
+                    val engine = tlsEngine
+                        ?: throw IllegalStateException("Received encrypted frame before TLS handshake finished")
+                    engine.decrypt(assembled)
+                } else {
+                    assembled
+                }
+
+                if (plaintext.size < 2) continue
+                val (messageId, body) = AapFrameCodec.splitMessageId(plaintext)
+                val message = AapMessage(
+                    channelId = rawFrame.header.channelId,
+                    isControl = rawFrame.header.isControlMessage,
+                    isEncrypted = rawFrame.header.isEncrypted,
+                    messageId = messageId,
+                    payload = body,
+                )
+
+                handleIncomingMessage(activeTransport, message)
+            }
+
+            if (_sessionState.value !is FramingSessionState.Error) {
+                _sessionState.value = FramingSessionState.Closed
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            val msg = e.message ?: e.javaClass.simpleName
+            _sessionState.value = FramingSessionState.Error(msg)
+            onLog(true, "AAP", "Framing session error: $msg")
+        }
+    }
+
+    private suspend fun handleIncomingMessage(
+        activeTransport: ProjectionTransport,
+        message: AapMessage,
+    ) {
+        if (message.channelId == AapChannelId.CONTROL) {
+            when (message.messageId) {
+                AapControlMessageId.VERSION_RESPONSE -> {
+                    val version = AapFrameCodec.decodeVersionResponse(message.payload)
+                    negotiatedVersion = version
+                    onLog(false, "AAP", "VERSION_RESPONSE: v$version")
+                    if (version.status != 0) {
+                        throw IllegalStateException("Peer rejected protocol version: status=${version.status}")
+                    }
+                    beginTlsHandshake(activeTransport, version)
+                    return
+                }
+
+                AapControlMessageId.SSL_HANDSHAKE -> {
+                    val engine = tlsEngine ?: return
+                    engine.consumeHandshakeData(message.payload)
+                    flushTlsHandshakeOutbound(engine)
+                    if (engine.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED ||
+                        engine.handshakeStatus == SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING
+                    ) {
+                        val ver = negotiatedVersion ?: AapProtocolVersion(1, 6)
+                        sendMessage(
+                            channelId = AapChannelId.CONTROL,
+                            messageId = AapControlMessageId.AUTH_COMPLETE,
+                            body = AapServiceDiscoveryBuilder.buildAuthComplete(status = 0),
+                            isControl = false,
+                            encrypt = false,
+                        )
+                        _sessionState.value = FramingSessionState.Active(
+                            transportName = activeTransport.transportName,
+                            protocolVersion = ver,
+                            cipherSuite = engine.activeCipherSuite,
+                            tlsProtocol = engine.activeProtocol,
+                        )
+                        onLog(
+                            false,
+                            "TLS",
+                            "TLS tunnel active + AUTH_COMPLETE sent: ${engine.activeProtocol} / ${engine.activeCipherSuite}",
+                        )
+                    }
+                    return
+                }
+
+                AapControlMessageId.SERVICE_DISCOVERY_REQUEST -> {
+                    val config = serviceDiscoveryConfigProvider()
+                    val responseBody = AapServiceDiscoveryBuilder.buildServiceDiscoveryResponse(config)
+                    val sent = sendMessage(
+                        channelId = AapChannelId.CONTROL,
+                        messageId = AapControlMessageId.SERVICE_DISCOVERY_RESPONSE,
+                        body = responseBody,
+                        isControl = false,
+                        encrypt = true,
+                    )
+                    onLog(
+                        !sent,
+                        "SDP",
+                        "SERVICE_DISCOVERY_RESPONSE (${responseBody.size} B): ${config.videoResolution.shortLabel}@${config.videoFps}fps ${config.videoDpi}dpi, channels=${config.enabledChannelIds().sorted()}",
+                    )
+                    return
+                }
+
+                AapControlMessageId.CHANNEL_OPEN_REQUEST -> {
+                    val fields = ProtoWireReader.parse(message.payload)
+                    val requestedChannel = fields[2]?.firstOrNull()?.asInt() ?: -1
+                    val enabledChannels = serviceDiscoveryConfigProvider().enabledChannelIds()
+                    val accepted = requestedChannel in enabledChannels
+                    sendMessage(
+                        channelId = requestedChannel.coerceAtLeast(0),
+                        messageId = AapControlMessageId.CHANNEL_OPEN_RESPONSE,
+                        body = AapServiceDiscoveryBuilder.buildChannelOpenResponse(if (accepted) 0 else -1),
+                        isControl = true,
+                        encrypt = true,
+                    )
+                    if (accepted) {
+                        _openChannels.update { it + requestedChannel }
+                    }
+                    onLog(
+                        false,
+                        "AAP",
+                        "CH_OPEN_REQ ch=$requestedChannel (${AapChannelId.displayName(requestedChannel)}) -> ${if (accepted) "OK" else "DISABLED"}",
+                    )
+                    return
+                }
+
+                AapControlMessageId.AUDIO_FOCUS_REQUEST -> {
+                    val fields = ProtoWireReader.parse(message.payload)
+                    val reqType = fields[1]?.firstOrNull()?.asInt() ?: 1
+                    // Map AudioFocusRequestType -> AudioFocusStateType
+                    val grantState = when (reqType) {
+                        1 -> 1 // GAIN -> GAIN
+                        2 -> 2 // GAIN_TRANSIENT -> GAIN_TRANSIENT
+                        3 -> 4 // GAIN_TRANSIENT_MAY_DUCK -> GAIN_TRANSIENT_GUIDANCE_ONLY
+                        4 -> 3 // RELEASE -> LOSS
+                        else -> 1
+                    }
+                    sendMessage(
+                        channelId = AapChannelId.CONTROL,
+                        messageId = AapControlMessageId.AUDIO_FOCUS_NOTIFICATION,
+                        body = AapServiceDiscoveryBuilder.buildAudioFocusNotification(grantState),
+                        isControl = false,
+                        encrypt = true,
+                    )
+                    onLog(false, "AUDIO", "AUDIO_FOCUS_REQ type=$reqType -> granted state=$grantState")
+                }
+
+                AapControlMessageId.NAV_FOCUS_REQUEST -> {
+                    val fields = ProtoWireReader.parse(message.payload)
+                    val reqType = fields[1]?.firstOrNull()?.asInt() ?: 2
+                    sendMessage(
+                        channelId = AapChannelId.CONTROL,
+                        messageId = AapControlMessageId.NAV_FOCUS_NOTIFICATION,
+                        body = AapServiceDiscoveryBuilder.buildNavFocusNotification(reqType),
+                        isControl = false,
+                        encrypt = true,
+                    )
+                    onLog(false, "NAV", "NAV_FOCUS_REQ type=$reqType -> granted")
+                }
+
+                AapControlMessageId.PING_REQUEST -> {
+                    sendMessage(
+                        channelId = AapChannelId.CONTROL,
+                        messageId = AapControlMessageId.PING_RESPONSE,
+                        body = message.payload,
+                        isControl = false,
+                        encrypt = message.isEncrypted,
+                    )
+                    onLog(false, "AAP", "Replied PING_RESPONSE (0x000C)")
+                }
+
+                AapControlMessageId.PING_RESPONSE -> {
+                    onLog(false, "AAP", "Received PING_RESPONSE (0x000C) (${message.payload.size} B)")
+                }
+
+                AapControlMessageId.BYEBYE_REQUEST -> {
+                    onLog(false, "AAP", "Received BYEBYE_REQUEST from peer")
+                    sendMessage(
+                        channelId = AapChannelId.CONTROL,
+                        messageId = AapControlMessageId.BYEBYE_RESPONSE,
+                        body = ByteArray(0),
+                        isControl = false,
+                        encrypt = message.isEncrypted,
+                    )
+                    _sessionState.value = FramingSessionState.Closed
+                }
+
+                else -> {
+                    onLog(
+                        false,
+                        "AAP",
+                        "CTRL ${AapControlMessageId.displayName(message.messageId)} (${message.payload.size} B)",
+                    )
+                }
+            }
+        } else if (message.isControl && message.messageId == AapControlMessageId.CHANNEL_OPEN_REQUEST) {
+            val enabledChannels = serviceDiscoveryConfigProvider().enabledChannelIds()
+            val accepted = message.channelId in enabledChannels
+            sendMessage(
+                channelId = message.channelId,
+                messageId = AapControlMessageId.CHANNEL_OPEN_RESPONSE,
+                body = AapServiceDiscoveryBuilder.buildChannelOpenResponse(if (accepted) 0 else -1),
+                isControl = true,
+                encrypt = true,
+            )
+            if (accepted) {
+                _openChannels.update { it + message.channelId }
+            }
+            onLog(
+                false,
+                "AAP",
+                "CH_OPEN_REQ ch=${message.channelId} (${AapChannelId.displayName(message.channelId)}) -> ${if (accepted) "OK" else "DISABLED"}",
+            )
+            return
+        }
+        _incomingMessages.emit(message)
+    }
+
+    private suspend fun beginTlsHandshake(
+        activeTransport: ProjectionTransport,
+        version: AapProtocolVersion,
+    ) {
+        _sessionState.value = FramingSessionState.TlsHandshake(activeTransport.transportName, version)
+        val sslEngine = keystoreManager.createClientSslEngine()
+        val engine = AapTlsEngine(sslEngine)
+        tlsEngine = engine
+        engine.beginHandshake()
+        onLog(false, "TLS", "Initiating framed TLS 1.2 handshake (ClientHello)")
+        flushTlsHandshakeOutbound(engine)
+    }
+
+    private suspend fun flushTlsHandshakeOutbound(engine: AapTlsEngine) {
+        val outbound = engine.produceHandshakeData() ?: return
+        val sent = sendMessage(
+            channelId = AapChannelId.CONTROL,
+            messageId = AapControlMessageId.SSL_HANDSHAKE,
+            body = outbound,
+            isControl = false,
+            encrypt = false,
+        )
+        if (!sent) {
+            throw IllegalStateException("Failed sending SSL_HANDSHAKE frame (${outbound.size} B)")
+        }
+        onLog(false, "TLS", "Sent SSL_HANDSHAKE fragment (${outbound.size} B)")
+    }
+
+    private suspend fun readNextFrame(activeTransport: ProjectionTransport): AapRawFrame? {
+        val baseHeaderBytes = readExactly(activeTransport, AapFrameHeader.BASE_HEADER_SIZE_BYTES)
+            ?: return null
+        val baseHeader = AapFrameCodec.decodeBaseHeader(baseHeaderBytes)
+        val totalLen = if (baseHeader.isFragmentedFirst) {
+            val totalBytes = readExactly(activeTransport, 4) ?: return null
+            AapFrameCodec.decodeTotalLength(totalBytes)
+        } else {
+            null
+        }
+        val payload = if (baseHeader.payloadLength > 0) {
+            readExactly(activeTransport, baseHeader.payloadLength) ?: return null
+        } else {
+            ByteArray(0)
+        }
+        return AapRawFrame(
+            header = baseHeader.copy(totalMessageLength = totalLen),
+            payload = payload,
+        )
+    }
+
+    private suspend fun readExactly(
+        activeTransport: ProjectionTransport,
+        length: Int,
+    ): ByteArray? {
+        val out = ByteArrayOutputStream(length)
+        if (pendingReadBuffer.isNotEmpty()) {
+            val take = minOf(length, pendingReadBuffer.size)
+            out.write(pendingReadBuffer, 0, take)
+            pendingReadBuffer = if (take < pendingReadBuffer.size) {
+                pendingReadBuffer.copyOfRange(take, pendingReadBuffer.size)
+            } else {
+                ByteArray(0)
+            }
+        }
+
+        val scratch = ByteArray(maxOf(4_096, length))
+        while (out.size() < length) {
+            val read = activeTransport.read(scratch)
+            if (read < 0) {
+                throw IllegalStateException("Transport closed while reading frame bytes")
+            }
+            if (read == 0) {
+                if (out.size() == 0) return null // Idle timeout between frames
+                continue
+            }
+            val needed = length - out.size()
+            val copyCount = minOf(read, needed)
+            out.write(scratch, 0, copyCount)
+            if (read > copyCount) {
+                pendingReadBuffer = scratch.copyOfRange(copyCount, read)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun recordTx(channelId: Int, bytes: Long) {
+        _channelStats.update { current ->
+            val prev = current[channelId] ?: ChannelTelemetry(channelId)
+            current + (channelId to prev.copy(txFrames = prev.txFrames + 1, txBytes = prev.txBytes + bytes))
+        }
+    }
+
+    private fun recordRx(channelId: Int, bytes: Long) {
+        _channelStats.update { current ->
+            val prev = current[channelId] ?: ChannelTelemetry(channelId)
+            current + (channelId to prev.copy(rxFrames = prev.rxFrames + 1, rxBytes = prev.rxBytes + bytes))
+        }
+    }
+}

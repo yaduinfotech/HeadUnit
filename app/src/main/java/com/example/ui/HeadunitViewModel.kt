@@ -1,0 +1,1195 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Intent
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioChannelTelemetry
+import com.example.audio.AudioCodecFormat
+import com.example.audio.AudioSinkConfig
+import com.example.audio.AudioSinkType
+import com.example.audio.MultiChannelAudioHandler
+import com.example.data.HeadunitSettings
+import com.example.data.HeadunitSettingsRepository
+import com.example.input.AapInputMessageId
+import com.example.input.ProtoWireReader
+import com.example.input.ProtoWireWriter
+import com.example.input.TouchAction
+import com.example.input.TouchEventSerializer
+import com.example.input.TouchTelemetry
+import com.example.mic.MicrophoneInputHandler
+import com.example.mic.MicrophoneTelemetry
+import com.example.protocol.AapAvMessageId
+import com.example.protocol.AapChannelId
+import com.example.protocol.AapFramingSession
+import com.example.protocol.AapMessage
+import com.example.protocol.AapServiceDiscoveryBuilder
+import com.example.protocol.ChannelTelemetry
+import com.example.protocol.DriverPosition
+import com.example.protocol.FramingSessionState
+import com.example.protocol.NightModePreference
+import com.example.protocol.ServiceDiscoveryConfig
+import com.example.protocol.tls.DeviceTlsKeystoreManager
+import com.example.protocol.tls.TlsCertificateInfo
+import com.example.sensors.AapSensorMessageId
+import com.example.sensors.SensorEventSerializer
+import com.example.sensors.VehicleSensorProvider
+import com.example.sensors.VehicleSensorTelemetry
+import com.example.transport.ProjectionTransport
+import com.example.usb.LogSeverity
+import com.example.usb.UsbAoaConnectionManager
+import com.example.usb.UsbConnectionState
+import com.example.usb.UsbDeviceSnapshot
+import com.example.usb.UsbEventLogEntry
+import com.example.video.AapVideoMessageId
+import com.example.video.H264VideoDecoder
+import com.example.video.VideoDecoderConfig
+import com.example.video.VideoDecoderState
+import com.example.video.VideoResolution
+import com.example.video.VideoTelemetry
+import com.example.wifi.DiscoveredHeadunitServer
+import com.example.wifi.NsdServerDiscovery
+import com.example.wifi.TcpConnectionState
+import com.example.wifi.TcpHeadunitClient
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class CockpitTab {
+    HOME,
+    PROJECTION,
+    USB,
+    WIFI,
+    SETTINGS,
+}
+
+enum class ConnectionMode {
+    USB_AOA,
+    WIFI_TCP,
+}
+
+data class HeadunitUiState(
+    val activeTab: CockpitTab = CockpitTab.HOME,
+    val connectionMode: ConnectionMode = ConnectionMode.USB_AOA,
+    val isUsbHostSupported: Boolean = false,
+    val attachedDevices: List<UsbDeviceSnapshot> = emptyList(),
+    val connectionState: UsbConnectionState = UsbConnectionState.Idle,
+    val requestAudioModeEnabled: Boolean = false,
+    val lastWifiHost: String = "",
+    val lastWifiPort: Int = TcpHeadunitClient.DEFAULT_PORT,
+    val lastUsbVidPid: String = "",
+    val wifiSearchError: String? = null,
+    val tcpConnectionState: TcpConnectionState = TcpConnectionState.Idle,
+    val isMdnsScanning: Boolean = false,
+    val discoveredServers: List<DiscoveredHeadunitServer> = emptyList(),
+    val tlsCertificateInfo: TlsCertificateInfo? = null,
+    val isGeneratingCert: Boolean = false,
+    val framingSessionState: FramingSessionState = FramingSessionState.Idle,
+    val channelStats: Map<Int, ChannelTelemetry> = emptyMap(),
+    val openChannels: Set<Int> = emptySet(),
+    val videoConfig: VideoDecoderConfig = VideoDecoderConfig(),
+    val videoDecoderState: VideoDecoderState = VideoDecoderState.WaitingForSurface,
+    val videoTelemetry: VideoTelemetry = VideoTelemetry(),
+    val touchTelemetry: TouchTelemetry = TouchTelemetry(),
+    val audioSinkConfig: AudioSinkConfig = AudioSinkConfig(),
+    val audioTelemetry: Map<AudioSinkType, AudioChannelTelemetry> = emptyMap(),
+    val driverPosition: DriverPosition = DriverPosition.LEFT,
+    val nightModePreference: NightModePreference = NightModePreference.AUTO,
+    val autoStartFraming: Boolean = true,
+    val microphoneTelemetry: MicrophoneTelemetry = MicrophoneTelemetry(),
+    val sensorTelemetry: VehicleSensorTelemetry = VehicleSensorTelemetry(),
+    val isFullscreenProjection: Boolean = false,
+    val eventLog: List<UsbEventLogEntry> = emptyList(),
+) {
+    val activeTransportAvailable: Boolean
+        get() = connectionState is UsbConnectionState.Connected ||
+            tcpConnectionState is TcpConnectionState.Connected
+}
+
+class HeadunitViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val settingsRepository = HeadunitSettingsRepository(appContext)
+    private val usbManager = UsbAoaConnectionManager(appContext)
+
+    private val sharedLogger: (Boolean, String, String) -> Unit = { isError, tag, message ->
+        usbManager.recordExternalLog(
+            severity = if (isError) LogSeverity.ERROR else LogSeverity.INFO,
+            tag = tag,
+            message = message,
+        )
+    }
+
+    private val _activeTab = MutableStateFlow(CockpitTab.HOME)
+    private val _connectionMode = MutableStateFlow(ConnectionMode.USB_AOA)
+    private val _lastWifiHost = MutableStateFlow("")
+    private val _lastWifiPort = MutableStateFlow(TcpHeadunitClient.DEFAULT_PORT)
+    private val _lastUsbVidPid = MutableStateFlow("")
+    private val _wifiSearchError = MutableStateFlow<String?>(null)
+    private val _isGeneratingCert = MutableStateFlow(false)
+    private val _touchTelemetry = MutableStateFlow(TouchTelemetry())
+    private val _isFullscreenProjection = MutableStateFlow(false)
+    private val _driverPosition = MutableStateFlow(DriverPosition.LEFT)
+    private val _autoStartFraming = MutableStateFlow(true)
+
+    private val tcpClient = TcpHeadunitClient(onLog = sharedLogger)
+    private val nsdDiscovery = NsdServerDiscovery(appContext, onLog = sharedLogger)
+    private val tlsKeystoreManager = DeviceTlsKeystoreManager(appContext, onLog = sharedLogger)
+
+    private lateinit var framingSession: AapFramingSession
+    private lateinit var micHandler: MicrophoneInputHandler
+    private lateinit var sensorProvider: VehicleSensorProvider
+
+    private val videoDecoder = H264VideoDecoder(
+        initialConfig = VideoDecoderConfig(),
+        onFrameRenderedAck = { sessionId -> sendMediaAck(AapChannelId.VIDEO, sessionId) },
+        onLog = sharedLogger,
+    )
+    private val audioHandler = MultiChannelAudioHandler(
+        initialConfig = AudioSinkConfig(),
+        onAudioAck = { channelId -> sendMediaAck(channelId, activeAudioSessions[channelId] ?: 0) },
+        onLog = sharedLogger,
+    )
+
+    private val activeAudioSessions = mutableMapOf<Int, Int>()
+    private var autoStartedUsb = false
+    private var autoStartedWifi = false
+    private var wifiAutoAttemptedThisCycle = false
+    private var usbAutoAttemptedThisCycle = false
+    private var fullscreenAutoOpenedForSession = false
+    private var wifiSearchTimeoutJob: Job? = null
+
+    private val usbSnapshotFlow = combine(
+        usbManager.isUsbHostSupported,
+        usbManager.attachedDevices,
+        usbManager.connectionState,
+        usbManager.eventLog,
+        usbManager.requestAudioModeEnabled,
+    ) { hostSupported, devices, connection, log, audioMode ->
+        UsbSlice(hostSupported, devices, connection, log, audioMode)
+    }
+
+    private val wifiSnapshotFlow = combine(
+        _connectionMode,
+        _lastWifiHost,
+        _lastWifiPort,
+        _wifiSearchError,
+        tcpClient.connectionState,
+    ) { mode, lastHost, lastPort, searchError, tcpState ->
+        WifiSlice(mode, lastHost, lastPort, searchError, tcpState)
+    }
+
+    private val extraSettingsFlow = combine(
+        _driverPosition,
+        _autoStartFraming,
+        _lastUsbVidPid,
+    ) { driverPos, autoStart, lastUsb ->
+        ExtraSettingsSlice(driverPos, autoStart, lastUsb)
+    }
+
+    val uiState: StateFlow<HeadunitUiState>
+
+    init {
+        micHandler = MicrophoneInputHandler(
+            context = appContext,
+            onPcmFrameReady = { timestampedPacket ->
+                if (framingSession.sessionState.value is FramingSessionState.Active) {
+                    framingSession.sendMessage(
+                        channelId = AapChannelId.MICROPHONE,
+                        messageId = AapAvMessageId.MEDIA_WITH_TIMESTAMP,
+                        body = timestampedPacket,
+                        isControl = false,
+                        encrypt = true,
+                    )
+                } else {
+                    false
+                }
+            },
+            onLog = sharedLogger,
+        )
+
+        sensorProvider = VehicleSensorProvider(
+            context = appContext,
+            onSensorEventReady = { _, protoPayload ->
+                if (framingSession.sessionState.value is FramingSessionState.Active) {
+                    viewModelScope.launch {
+                        val sent = framingSession.sendMessage(
+                            channelId = AapChannelId.SENSOR,
+                            messageId = AapSensorMessageId.SENSOR_EVENT_INDICATION,
+                            body = protoPayload,
+                            isControl = false,
+                            encrypt = true,
+                        )
+                        if (sent) {
+                            sensorProvider.recordEventSent()
+                        }
+                    }
+                }
+            },
+            onLog = sharedLogger,
+        )
+
+        framingSession = AapFramingSession(
+            keystoreManager = tlsKeystoreManager,
+            serviceDiscoveryConfigProvider = { buildCurrentServiceDiscoveryConfig() },
+            onLog = sharedLogger,
+        )
+
+        val liveProtocolFlow = combine(
+            nsdDiscovery.isScanning,
+            nsdDiscovery.servers,
+            tlsKeystoreManager.certificateInfo,
+            _isGeneratingCert,
+            framingSession.sessionState,
+        ) { scanning, servers, certInfo, generating, framingState ->
+            ProtocolSlice(scanning, servers, certInfo, generating, framingState)
+        }
+
+        val liveVideoFlow = combine(
+            videoDecoder.config,
+            videoDecoder.decoderState,
+            videoDecoder.telemetry,
+            _touchTelemetry,
+            _isFullscreenProjection,
+        ) { cfg, state, telemetry, touch, fullscreen ->
+            VideoSlice(cfg, state, telemetry, touch, fullscreen)
+        }
+
+        val liveMediaAndSensorsFlow = combine(
+            audioHandler.config,
+            audioHandler.telemetry,
+            micHandler.telemetry,
+            sensorProvider.telemetry,
+            extraSettingsFlow,
+        ) { audioCfg, audioTel, micTel, sensorTel, extra ->
+            MediaAndSensorsSlice(
+                audioConfig = audioCfg,
+                audioTelemetry = audioTel,
+                micTelemetry = micTel,
+                sensorTelemetry = sensorTel,
+                driverPosition = extra.driverPosition,
+                autoStartFraming = extra.autoStartFraming,
+                lastUsbVidPid = extra.lastUsbVidPid,
+            )
+        }
+
+        uiState = combine(
+            combine(_activeTab, usbSnapshotFlow, wifiSnapshotFlow) { tab, usb, wifi ->
+                Triple(tab, usb, wifi)
+            },
+            combine(liveProtocolFlow, framingSession.channelStats, framingSession.openChannels) { proto, stats, open ->
+                Triple(proto, stats, open)
+            },
+            liveVideoFlow,
+            liveMediaAndSensorsFlow,
+        ) { (tab, usb, wifi), (protocol, stats, open), video, media ->
+            HeadunitUiState(
+                activeTab = tab,
+                connectionMode = wifi.mode,
+                isUsbHostSupported = usb.hostSupported,
+                attachedDevices = usb.devices,
+                connectionState = usb.connection,
+                requestAudioModeEnabled = usb.audioMode,
+                lastWifiHost = wifi.lastHost,
+                lastWifiPort = wifi.lastPort,
+                lastUsbVidPid = media.lastUsbVidPid,
+                wifiSearchError = wifi.searchError,
+                tcpConnectionState = wifi.tcpState,
+                isMdnsScanning = protocol.scanning,
+                discoveredServers = protocol.servers,
+                tlsCertificateInfo = protocol.certInfo,
+                isGeneratingCert = protocol.generatingCert,
+                framingSessionState = protocol.framingState,
+                channelStats = stats,
+                openChannels = open,
+                videoConfig = video.config,
+                videoDecoderState = video.state,
+                videoTelemetry = video.telemetry,
+                touchTelemetry = video.touchTelemetry,
+                audioSinkConfig = media.audioConfig,
+                audioTelemetry = media.audioTelemetry,
+                driverPosition = media.driverPosition,
+                nightModePreference = media.sensorTelemetry.nightModePreference,
+                autoStartFraming = media.autoStartFraming,
+                microphoneTelemetry = media.micTelemetry,
+                sensorTelemetry = media.sensorTelemetry,
+                isFullscreenProjection = video.fullscreen,
+                eventLog = usb.log,
+            )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = HeadunitUiState(),
+        )
+
+        usbManager.start()
+        sensorProvider.start()
+
+        viewModelScope.launch {
+            runCatching { settingsRepository.settingsFlow.first() }
+                .onSuccess { saved -> applySettings(saved) }
+                .onFailure { err ->
+                    sharedLogger(true, "CFG", "Settings load failed: ${err.message}")
+                }
+        }
+        viewModelScope.launch {
+            runCatching { tlsKeystoreManager.ensureKeystoreReady() }
+                .onFailure { err ->
+                    usbManager.recordExternalLog(
+                        LogSeverity.ERROR,
+                        "TLS",
+                        "Keystore init failed: ${err.message ?: err.javaClass.simpleName}",
+                    )
+                }
+        }
+
+        // Auto-connect discovered Wi-Fi Head Unit Server once per discovery cycle
+        viewModelScope.launch {
+            nsdDiscovery.servers.collect { servers ->
+                if (
+                    _activeTab.value == CockpitTab.WIFI &&
+                    !wifiAutoAttemptedThisCycle &&
+                    servers.isNotEmpty() &&
+                    tcpClient.connectionState.value !is TcpConnectionState.Connected &&
+                    tcpClient.connectionState.value !is TcpConnectionState.Connecting
+                ) {
+                    val target = AutoConnectSelector.pickWifiServer(
+                        servers = servers,
+                        lastHost = _lastWifiHost.value,
+                        lastPort = _lastWifiPort.value,
+                    ) ?: return@collect
+                    wifiAutoAttemptedThisCycle = true
+                    stopWifiDiscoveryInternal()
+                    _wifiSearchError.value = null
+                    sharedLogger(false, "WIFI", "Auto-connecting to ${target.serviceName} (${target.host}:${target.port})")
+                    tcpClient.connect(host = target.host, port = target.port)
+                }
+            }
+        }
+
+        // Auto-connect attached USB Android phone once per discovery cycle
+        viewModelScope.launch {
+            usbManager.attachedDevices.collect { devices ->
+                if (
+                    _activeTab.value == CockpitTab.USB &&
+                    !usbAutoAttemptedThisCycle &&
+                    usbManager.isUsbHostSupported.value &&
+                    devices.isNotEmpty() &&
+                    usbManager.connectionState.value is UsbConnectionState.Idle
+                ) {
+                    val target = AutoConnectSelector.pickUsbDevice(
+                        devices = devices,
+                        lastVidPid = _lastUsbVidPid.value,
+                    ) ?: return@collect
+                    usbAutoAttemptedThisCycle = true
+                    sharedLogger(false, "USB", "Auto-connecting to ${target.productLabel} (${target.vidPidFormatted})")
+                    usbManager.connectDevice(target.deviceId)
+                }
+            }
+        }
+
+        // Persist last connected USB device and auto-start AAP framing handshake
+        viewModelScope.launch {
+            usbManager.connectionState.collect { state ->
+                if (state is UsbConnectionState.Connected) {
+                    val vidPid = state.device.vidPidFormatted
+                    if (_lastUsbVidPid.value != vidPid) {
+                        _lastUsbVidPid.value = vidPid
+                        viewModelScope.launch { settingsRepository.setLastUsbVidPid(vidPid) }
+                    }
+                    if (_autoStartFraming.value && !autoStartedUsb && framingSession.sessionState.value !is FramingSessionState.Active) {
+                        autoStartedUsb = true
+                        sharedLogger(false, "AAP", "Auto-starting framing session over USB-AOA2")
+                        framingSession.start(usbManager)
+                    }
+                } else {
+                    autoStartedUsb = false
+                }
+            }
+        }
+
+        // Persist last connected Wi-Fi server and auto-start AAP framing handshake
+        viewModelScope.launch {
+            tcpClient.connectionState.collect { state ->
+                if (state is TcpConnectionState.Connected) {
+                    if (_lastWifiHost.value != state.host || _lastWifiPort.value != state.port) {
+                        _lastWifiHost.value = state.host
+                        _lastWifiPort.value = state.port
+                        viewModelScope.launch { settingsRepository.setWifiEndpoint(state.host, state.port) }
+                    }
+                    _wifiSearchError.value = null
+                    if (_autoStartFraming.value && !autoStartedWifi && framingSession.sessionState.value !is FramingSessionState.Active) {
+                        autoStartedWifi = true
+                        sharedLogger(false, "AAP", "Auto-starting framing session over Wi-Fi TCP")
+                        framingSession.start(tcpClient)
+                    }
+                } else {
+                    autoStartedWifi = false
+                }
+            }
+        }
+
+        // Auto-open fullscreen Projection once per active session; clean up on disconnect
+        viewModelScope.launch {
+            framingSession.sessionState.collect { state ->
+                when (state) {
+                    is FramingSessionState.Active -> {
+                        if (!fullscreenAutoOpenedForSession) {
+                            fullscreenAutoOpenedForSession = true
+                            _activeTab.value = CockpitTab.PROJECTION
+                            _isFullscreenProjection.value = true
+                        }
+                    }
+
+                    is FramingSessionState.Closed,
+                    is FramingSessionState.Idle,
+                    is FramingSessionState.Error,
+                    -> {
+                        fullscreenAutoOpenedForSession = false
+                        micHandler.stopCapture()
+                        sensorProvider.clearSubscriptions()
+                        activeAudioSessions.clear()
+                    }
+
+                    is FramingSessionState.NegotiatingVersion,
+                    is FramingSessionState.TlsHandshake,
+                    -> Unit
+                }
+            }
+        }
+
+        // Demultiplex all incoming channel messages
+        viewModelScope.launch {
+            framingSession.incomingMessages.collect { message ->
+                handleChannelMessage(message)
+            }
+        }
+    }
+
+    private fun buildCurrentServiceDiscoveryConfig(): ServiceDiscoveryConfig {
+        val videoCfg = videoDecoder.config.value
+        val audioCfg = audioHandler.config.value
+        val sensorState = sensorProvider.telemetry.value
+        return ServiceDiscoveryConfig(
+            videoResolution = videoCfg.resolution,
+            videoDpi = videoCfg.dpi,
+            videoFps = videoCfg.targetFps,
+            audioSinkConfig = audioCfg,
+            microphoneEnabled = micHandler.isAvailableForSession(),
+            gpsSensorEnabled = sensorState.gpsEnabledInSettings && sensorProvider.hasLocationPermission(),
+            driverPosition = _driverPosition.value,
+        )
+    }
+
+    private fun handleChannelMessage(message: AapMessage) {
+        when (message.channelId) {
+            AapChannelId.SENSOR -> handleSensorMessage(message)
+            AapChannelId.VIDEO -> handleVideoMessage(message)
+            AapChannelId.MEDIA_AUDIO,
+            AapChannelId.GUIDANCE_AUDIO,
+            AapChannelId.SYSTEM_AUDIO,
+            -> handleAudioMessage(message)
+
+            AapChannelId.INPUT -> handleInputMessage(message)
+            AapChannelId.MICROPHONE -> handleMicrophoneMessage(message)
+        }
+    }
+
+    private fun handleSensorMessage(message: AapMessage) {
+        if (message.messageId == AapSensorMessageId.SENSOR_START_REQUEST) {
+            val fields = ProtoWireReader.parse(message.payload)
+            val sensorType = fields[1]?.firstOrNull()?.asInt() ?: return
+            val accepted = sensorProvider.handleSensorStartRequest(sensorType)
+            viewModelScope.launch {
+                framingSession.sendMessage(
+                    channelId = AapChannelId.SENSOR,
+                    messageId = AapSensorMessageId.SENSOR_START_RESPONSE,
+                    body = SensorEventSerializer.serializeSensorStartResponse(if (accepted) 0 else -1),
+                    isControl = false,
+                    encrypt = true,
+                )
+            }
+            sharedLogger(false, "SNS", "SENSOR_START_REQ type=$sensorType -> ${if (accepted) "ACTIVE" else "UNAVAILABLE"}")
+        }
+    }
+
+    private fun handleVideoMessage(message: AapMessage) {
+        when (message.messageId) {
+            AapAvMessageId.SETUP_REQUEST -> {
+                viewModelScope.launch {
+                    framingSession.sendMessage(
+                        channelId = AapChannelId.VIDEO,
+                        messageId = AapAvMessageId.SETUP_RESPONSE,
+                        body = AapServiceDiscoveryBuilder.buildAvSetupResponse(status = 2, maxUnacked = 10, configIndex = 0),
+                        isControl = false,
+                        encrypt = true,
+                    )
+                }
+                sharedLogger(false, "VIDEO", "Replied SETUP_RESPONSE (STATUS_READY)")
+            }
+
+            AapAvMessageId.START_INDICATION -> {
+                val fields = ProtoWireReader.parse(message.payload)
+                val sessionId = fields[1]?.firstOrNull()?.asInt() ?: 0
+                videoDecoder.setActiveSessionId(sessionId)
+                sendVideoFocusNotification(focused = true)
+                sharedLogger(false, "VIDEO", "Video START_INDICATION session=$sessionId")
+            }
+
+            AapAvMessageId.STOP_INDICATION -> {
+                sharedLogger(false, "VIDEO", "Video STOP_INDICATION")
+            }
+
+            AapVideoMessageId.MEDIA_WITH_TIMESTAMP,
+            AapVideoMessageId.MEDIA_DATA,
+            -> videoDecoder.enqueueVideoPacket(message.messageId, message.payload)
+
+            AapVideoMessageId.VIDEO_FOCUS_REQUEST -> {
+                sharedLogger(false, "VIDEO", "Received VIDEO_FOCUS_REQUEST (0x8007)")
+                sendVideoFocusNotification(focused = true)
+            }
+        }
+    }
+
+    private fun handleAudioMessage(message: AapMessage) {
+        val sinkType = AudioSinkType.fromChannelId(message.channelId) ?: return
+        when (message.messageId) {
+            AapAvMessageId.SETUP_REQUEST -> {
+                val enabled = audioHandler.config.value.isEnabled(sinkType)
+                viewModelScope.launch {
+                    framingSession.sendMessage(
+                        channelId = message.channelId,
+                        messageId = AapAvMessageId.SETUP_RESPONSE,
+                        body = AapServiceDiscoveryBuilder.buildAvSetupResponse(
+                            status = if (enabled) 2 else 1,
+                            maxUnacked = 10,
+                            configIndex = 0,
+                        ),
+                        isControl = false,
+                        encrypt = true,
+                    )
+                }
+                sharedLogger(
+                    false,
+                    "AUDIO",
+                    "${sinkType.shortLabel} SETUP_RESPONSE -> ${if (enabled) "READY" else "BYPASSED"}",
+                )
+            }
+
+            AapAvMessageId.START_INDICATION -> {
+                val fields = ProtoWireReader.parse(message.payload)
+                val sessionId = fields[1]?.firstOrNull()?.asInt() ?: 0
+                activeAudioSessions[message.channelId] = sessionId
+                sharedLogger(false, "AUDIO", "${sinkType.shortLabel} START_INDICATION session=$sessionId")
+            }
+
+            AapAvMessageId.STOP_INDICATION -> {
+                activeAudioSessions.remove(message.channelId)
+                sharedLogger(false, "AUDIO", "${sinkType.shortLabel} STOP_INDICATION")
+            }
+
+            AapAvMessageId.MEDIA_WITH_TIMESTAMP,
+            AapAvMessageId.MEDIA_DATA,
+            -> audioHandler.enqueueAudioPacket(message.channelId, message.messageId, message.payload)
+        }
+    }
+
+    private fun handleInputMessage(message: AapMessage) {
+        if (message.messageId == AapInputMessageId.BINDING_REQUEST) {
+            viewModelScope.launch {
+                framingSession.sendMessage(
+                    channelId = AapChannelId.INPUT,
+                    messageId = AapInputMessageId.BINDING_RESPONSE,
+                    body = ProtoWireWriter().apply { writeVarintField(1, 0) }.toByteArray(),
+                    isControl = false,
+                    encrypt = true,
+                )
+            }
+            sharedLogger(false, "INPUT", "Replied BINDING_RESPONSE (OK)")
+        }
+    }
+
+    private fun handleMicrophoneMessage(message: AapMessage) {
+        when (message.messageId) {
+            AapAvMessageId.SETUP_REQUEST -> {
+                val ready = micHandler.isAvailableForSession()
+                viewModelScope.launch {
+                    framingSession.sendMessage(
+                        channelId = AapChannelId.MICROPHONE,
+                        messageId = AapAvMessageId.SETUP_RESPONSE,
+                        body = AapServiceDiscoveryBuilder.buildAvSetupResponse(
+                            status = if (ready) 2 else 1,
+                            maxUnacked = 10,
+                            configIndex = 0,
+                        ),
+                        isControl = false,
+                        encrypt = true,
+                    )
+                }
+                sharedLogger(false, "MIC", "Mic SETUP_RESPONSE -> ${if (ready) "READY" else "UNAVAILABLE"}")
+            }
+
+            AapAvMessageId.MICROPHONE_REQUEST -> {
+                val fields = ProtoWireReader.parse(message.payload)
+                val open = fields[1]?.firstOrNull()?.asBoolean() ?: false
+                val ok = if (open) micHandler.startCapture() else {
+                    micHandler.stopCapture()
+                    true
+                }
+                viewModelScope.launch {
+                    framingSession.sendMessage(
+                        channelId = AapChannelId.MICROPHONE,
+                        messageId = AapAvMessageId.MICROPHONE_RESPONSE,
+                        body = AapServiceDiscoveryBuilder.buildMicrophoneResponse(status = if (ok) 0 else -1),
+                        isControl = false,
+                        encrypt = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applySettings(saved: HeadunitSettings) {
+        _connectionMode.value = saved.connectionMode
+        _lastWifiHost.value = saved.wifiHost
+        _lastWifiPort.value = saved.wifiPort
+        _lastUsbVidPid.value = saved.lastUsbVidPid
+        _driverPosition.value = saved.driverPosition
+        _autoStartFraming.value = saved.autoStartFraming
+        usbManager.setRequestAudioModeEnabled(saved.aoaRequestAudioMode)
+        videoDecoder.updateConfig(
+            VideoDecoderConfig(
+                resolution = saved.videoResolution,
+                dpi = saved.videoDpi,
+                targetFps = saved.videoFps,
+                useHardwareDecoder = saved.useHardwareDecoder,
+            ),
+        )
+        audioHandler.updateConfig(saved.audioSinkConfig)
+        sensorProvider.setNightModePreference(saved.nightModePreference)
+        sensorProvider.setGpsSensorEnabled(saved.gpsSensorEnabled)
+        micHandler.setEnabled(saved.microphoneEnabled)
+    }
+
+    fun selectTab(tab: CockpitTab) {
+        val previous = _activeTab.value
+        _activeTab.value = tab
+        if (tab != CockpitTab.PROJECTION) {
+            _isFullscreenProjection.value = false
+        }
+        if (previous == CockpitTab.WIFI && tab != CockpitTab.WIFI) {
+            stopWifiDiscoveryInternal()
+        }
+        when (tab) {
+            CockpitTab.WIFI -> {
+                val tcpState = tcpClient.connectionState.value
+                if (tcpState !is TcpConnectionState.Connected && tcpState !is TcpConnectionState.Connecting) {
+                    startWifiAutoSearch()
+                }
+            }
+
+            CockpitTab.USB -> {
+                val usbState = usbManager.connectionState.value
+                if (usbState is UsbConnectionState.Idle || usbState is UsbConnectionState.Error) {
+                    startUsbAutoSearch()
+                } else {
+                    usbManager.scanDevices()
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
+    fun setFullscreenProjection(fullscreen: Boolean) {
+        _isFullscreenProjection.value = fullscreen
+    }
+
+    fun selectConnectionMode(mode: ConnectionMode) {
+        if (_connectionMode.value == mode) return
+        _connectionMode.value = mode
+        viewModelScope.launch { settingsRepository.setConnectionMode(mode) }
+        usbManager.recordExternalLog(
+            LogSeverity.INFO,
+            "MODE",
+            "Switched default mode to ${if (mode == ConnectionMode.USB_AOA) "USB AOA 2.0" else "Wi-Fi TCP"}",
+        )
+    }
+
+    fun handleIncomingIntent(intent: Intent?) {
+        usbManager.handleAttachedIntent(intent)
+    }
+
+    fun scanUsbBus() {
+        usbManager.scanDevices()
+    }
+
+    fun connectDevice(deviceId: Int) {
+        usbManager.connectDevice(deviceId)
+    }
+
+    fun startUsbAutoSearch() {
+        usbAutoAttemptedThisCycle = false
+        if (!usbManager.isUsbHostSupported.value) return
+        val devices = usbManager.scanDevices()
+        if (devices.isNotEmpty()) {
+            val target = AutoConnectSelector.pickUsbDevice(
+                devices = devices,
+                lastVidPid = _lastUsbVidPid.value,
+            )
+            if (target != null) {
+                usbAutoAttemptedThisCycle = true
+                sharedLogger(false, "USB", "Auto-connecting to ${target.productLabel} (${target.vidPidFormatted})")
+                usbManager.connectDevice(target.deviceId)
+            }
+        }
+    }
+
+    fun retryUsbConnection() {
+        startUsbAutoSearch()
+    }
+
+    fun disconnectUsb() {
+        usbAutoAttemptedThisCycle = true
+        framingSession.stopSession(sendByeBye = true)
+        usbManager.disconnect()
+    }
+
+    fun setRequestAudioModeEnabled(enabled: Boolean) {
+        usbManager.setRequestAudioModeEnabled(enabled)
+        viewModelScope.launch { settingsRepository.setAoaAudioMode(enabled) }
+    }
+
+    fun startWifiAutoSearch() {
+        wifiAutoAttemptedThisCycle = false
+        _wifiSearchError.value = null
+        stopWifiDiscoveryInternal()
+        if (
+            tcpClient.connectionState.value is TcpConnectionState.Connected ||
+            tcpClient.connectionState.value is TcpConnectionState.Connecting
+        ) {
+            return
+        }
+        nsdDiscovery.startDiscovery()
+        if (!nsdDiscovery.isScanning.value) {
+            _wifiSearchError.value = "Wi-Fi discovery is unavailable. Turn on Wi-Fi and retry."
+            return
+        }
+        wifiSearchTimeoutJob = viewModelScope.launch {
+            delay(WIFI_SEARCH_TIMEOUT_MS)
+            if (
+                _activeTab.value == CockpitTab.WIFI &&
+                !wifiAutoAttemptedThisCycle &&
+                tcpClient.connectionState.value !is TcpConnectionState.Connected &&
+                tcpClient.connectionState.value !is TcpConnectionState.Connecting
+            ) {
+                nsdDiscovery.stopDiscovery()
+                _wifiSearchError.value = "No Android Auto server found on local Wi-Fi."
+                sharedLogger(true, "WIFI", "Auto-discovery timed out with no servers found")
+            }
+        }
+    }
+
+    fun cancelWifiSearch() {
+        wifiAutoAttemptedThisCycle = true
+        stopWifiDiscoveryInternal()
+        if (tcpClient.connectionState.value is TcpConnectionState.Connecting) {
+            tcpClient.disconnect()
+        }
+        _wifiSearchError.value = null
+    }
+
+    fun retryWifiConnection() {
+        if (tcpClient.connectionState.value is TcpConnectionState.Error) {
+            tcpClient.disconnect()
+        }
+        startWifiAutoSearch()
+    }
+
+    fun connectDiscoveredServer(server: DiscoveredHeadunitServer) {
+        wifiAutoAttemptedThisCycle = true
+        stopWifiDiscoveryInternal()
+        _wifiSearchError.value = null
+        _lastWifiHost.value = server.host
+        _lastWifiPort.value = server.port
+        viewModelScope.launch { settingsRepository.setWifiEndpoint(server.host, server.port) }
+        tcpClient.connect(host = server.host, port = server.port)
+    }
+
+    fun disconnectWifi() {
+        wifiAutoAttemptedThisCycle = true
+        stopWifiDiscoveryInternal()
+        framingSession.stopSession(sendByeBye = true)
+        tcpClient.disconnect()
+    }
+
+    fun retryProjection() {
+        val hasTransport = usbManager.isOpen || tcpClient.isOpen
+        when {
+            !hasTransport && tcpClient.connectionState.value is TcpConnectionState.Error -> {
+                _activeTab.value = CockpitTab.WIFI
+                retryWifiConnection()
+            }
+            !hasTransport && usbManager.connectionState.value is UsbConnectionState.Error -> {
+                _activeTab.value = CockpitTab.USB
+                retryUsbConnection()
+            }
+            hasTransport && framingSession.sessionState.value !is FramingSessionState.Active -> {
+                startFramingSession()
+            }
+            hasTransport && videoDecoder.decoderState.value is VideoDecoderState.Error -> {
+                framingSession.stopSession(sendByeBye = false)
+                startFramingSession()
+            }
+            hasTransport -> {
+                sendVideoFocusNotification(focused = true)
+            }
+        }
+    }
+
+    private fun stopWifiDiscoveryInternal() {
+        wifiSearchTimeoutJob?.cancel()
+        wifiSearchTimeoutJob = null
+        nsdDiscovery.stopDiscovery()
+    }
+
+    fun regenerateTlsCertificate() {
+        if (_isGeneratingCert.value) return
+        viewModelScope.launch {
+            _isGeneratingCert.value = true
+            try {
+                tlsKeystoreManager.regenerateKeystore()
+            } catch (e: Exception) {
+                usbManager.recordExternalLog(
+                    LogSeverity.ERROR,
+                    "TLS",
+                    "Cert generation failed: ${e.message ?: e.javaClass.simpleName}",
+                )
+            } finally {
+                _isGeneratingCert.value = false
+            }
+        }
+    }
+
+    fun startFramingSession() {
+        val transport: ProjectionTransport? = when {
+            _connectionMode.value == ConnectionMode.USB_AOA && usbManager.isOpen -> usbManager
+            _connectionMode.value == ConnectionMode.WIFI_TCP && tcpClient.isOpen -> tcpClient
+            usbManager.isOpen -> usbManager
+            tcpClient.isOpen -> tcpClient
+            else -> null
+        }
+        if (transport == null) {
+            usbManager.recordExternalLog(
+                LogSeverity.WARN,
+                "AAP",
+                "Cannot start framing handshake: no USB or Wi-Fi transport is connected",
+            )
+            return
+        }
+        framingSession.start(transport)
+    }
+
+    fun sendFramingPing() {
+        viewModelScope.launch {
+            val sent = framingSession.sendPing()
+            if (!sent) {
+                usbManager.recordExternalLog(
+                    LogSeverity.WARN,
+                    "AAP",
+                    "Ping skipped: framing session is not connected",
+                )
+            }
+        }
+    }
+
+    fun triggerVoiceAssistant() {
+        viewModelScope.launch {
+            val sent = framingSession.sendVoiceSessionRequest(start = true)
+            if (!sent) {
+                sharedLogger(false, "VOICE", "Voice trigger skipped: connect Android Auto session first")
+            }
+        }
+    }
+
+    fun stopFramingSession() {
+        framingSession.stopSession(sendByeBye = true)
+    }
+
+    fun onProjectionSurfaceReady(surface: Surface) {
+        videoDecoder.attachSurface(surface)
+    }
+
+    fun onProjectionSurfaceDestroyed() {
+        videoDecoder.detachSurface()
+    }
+
+    fun setVideoResolution(resolution: VideoResolution) {
+        videoDecoder.updateConfig(videoDecoder.config.value.copy(resolution = resolution))
+        viewModelScope.launch { settingsRepository.setVideoResolution(resolution) }
+    }
+
+    fun setVideoFps(fps: Int) {
+        val safeFps = if (fps <= VideoDecoderConfig.FPS_30) VideoDecoderConfig.FPS_30 else VideoDecoderConfig.FPS_60
+        videoDecoder.updateConfig(videoDecoder.config.value.copy(targetFps = safeFps))
+        viewModelScope.launch { settingsRepository.setVideoFps(safeFps) }
+    }
+
+    fun stepVideoDpi(delta: Int) {
+        val current = videoDecoder.config.value.dpi
+        val next = (current + delta).coerceIn(VideoDecoderConfig.MIN_DPI, VideoDecoderConfig.MAX_DPI)
+        if (next != current) {
+            videoDecoder.updateConfig(videoDecoder.config.value.copy(dpi = next))
+            viewModelScope.launch { settingsRepository.setVideoDpi(next) }
+        }
+    }
+
+    fun setHardwareDecoderEnabled(enabled: Boolean) {
+        videoDecoder.updateConfig(videoDecoder.config.value.copy(useHardwareDecoder = enabled))
+        viewModelScope.launch { settingsRepository.setHardwareDecoder(enabled) }
+    }
+
+    fun toggleAudioSink(sinkType: AudioSinkType, enabled: Boolean) {
+        val current = audioHandler.config.value
+        val updated = when (sinkType) {
+            AudioSinkType.MEDIA -> current.copy(mediaEnabled = enabled)
+            AudioSinkType.NAVIGATION -> current.copy(navigationEnabled = enabled)
+            AudioSinkType.VOICE_CALL -> current.copy(voiceCallEnabled = enabled)
+        }
+        audioHandler.updateConfig(updated)
+        viewModelScope.launch { settingsRepository.setAudioSinkConfig(updated) }
+    }
+
+    fun selectAudioCodec(format: AudioCodecFormat) {
+        val updated = audioHandler.config.value.copy(codecFormat = format)
+        audioHandler.updateConfig(updated)
+        viewModelScope.launch { settingsRepository.setAudioSinkConfig(updated) }
+    }
+
+    fun setDriverPosition(position: DriverPosition) {
+        _driverPosition.value = position
+        viewModelScope.launch { settingsRepository.setDriverPosition(position) }
+        sharedLogger(false, "CFG", "Driver position set to ${position.label}")
+    }
+
+    fun setNightModePreference(pref: NightModePreference) {
+        sensorProvider.setNightModePreference(pref)
+        viewModelScope.launch { settingsRepository.setNightModePreference(pref) }
+        sharedLogger(false, "CFG", "Night mode set to ${pref.label}")
+    }
+
+    fun setMicrophoneEnabled(enabled: Boolean) {
+        micHandler.setEnabled(enabled)
+        viewModelScope.launch { settingsRepository.setMicrophoneEnabled(enabled) }
+        sharedLogger(false, "MIC", "Microphone channel (CH7) ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    fun setGpsSensorEnabled(enabled: Boolean) {
+        sensorProvider.setGpsSensorEnabled(enabled)
+        viewModelScope.launch { settingsRepository.setGpsSensorEnabled(enabled) }
+        sharedLogger(false, "SNS", "GPS/Speed sensors (CH1) ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    fun setAutoStartFraming(enabled: Boolean) {
+        _autoStartFraming.value = enabled
+        viewModelScope.launch { settingsRepository.setAutoStartFraming(enabled) }
+        sharedLogger(false, "CFG", "Auto-start handshake ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    fun refreshRuntimePermissions() {
+        micHandler.refreshPermissionState()
+        sensorProvider.refreshPermissions()
+    }
+
+    fun resetSettingsToDefaults() {
+        val defaults = HeadunitSettings()
+        applySettings(defaults)
+        viewModelScope.launch {
+            settingsRepository.resetToDefaults()
+            sharedLogger(false, "CFG", "Settings reset to factory defaults")
+        }
+    }
+
+    fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
+        if (framingSession.sessionState.value !is FramingSessionState.Active) return false
+        if (event.keyCode !in AapServiceDiscoveryBuilder.SUPPORTED_HARDWARE_KEYCODES) return false
+        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
+
+        val payload = TouchEventSerializer.serializeKeyEventIndication(
+            timestampUs = event.eventTime * 1_000L,
+            keyCode = event.keyCode,
+            isDown = event.action == KeyEvent.ACTION_DOWN,
+            isLongPress = event.isLongPress,
+        )
+        viewModelScope.launch {
+            framingSession.sendMessage(
+                channelId = AapChannelId.INPUT,
+                messageId = AapInputMessageId.INPUT_EVENT_INDICATION,
+                body = payload,
+                isControl = false,
+                encrypt = true,
+            )
+        }
+        return true
+    }
+
+    fun handleProjectionTouch(event: MotionEvent, viewWidth: Int, viewHeight: Int): Boolean {
+        val cfg = videoDecoder.config.value
+        val projected = TouchEventSerializer.fromMotionEvent(
+            event = event,
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+            targetWidth = cfg.resolution.width,
+            targetHeight = cfg.resolution.height,
+        ) ?: return false
+
+        val protoBytes = TouchEventSerializer.serializeInputEventIndication(projected)
+        val primary = projected.pointers.getOrNull(projected.actionIndex) ?: projected.pointers.firstOrNull()
+        val activePointers = if (projected.action == TouchAction.RELEASE) {
+            emptyList()
+        } else {
+            projected.pointers
+        }
+
+        _touchTelemetry.update { prev ->
+            prev.copy(
+                eventsCaptured = prev.eventsCaptured + 1,
+                lastAction = projected.action.label,
+                lastX = primary?.x ?: 0,
+                lastY = primary?.y ?: 0,
+                lastPointerCount = projected.pointers.size,
+                lastPayloadBytes = protoBytes.size,
+                activePointers = activePointers,
+            )
+        }
+
+        if (framingSession.sessionState.value is FramingSessionState.Active) {
+            viewModelScope.launch {
+                val sent = framingSession.sendMessage(
+                    channelId = AapChannelId.INPUT,
+                    messageId = AapInputMessageId.INPUT_EVENT_INDICATION,
+                    body = protoBytes,
+                    isControl = false,
+                    encrypt = true,
+                )
+                if (sent) {
+                    _touchTelemetry.update { it.copy(eventsSentToTransport = it.eventsSentToTransport + 1) }
+                }
+            }
+        }
+        return true
+    }
+
+    fun clearLog() {
+        usbManager.clearLog()
+    }
+
+    private fun sendMediaAck(channelId: Int, sessionId: Int) {
+        if (framingSession.sessionState.value !is FramingSessionState.Active) return
+        val ackBody = ProtoWireWriter().apply {
+            writeVarintField(1, sessionId)
+            writeVarintField(2, 1)
+        }.toByteArray()
+        viewModelScope.launch {
+            framingSession.sendMessage(
+                channelId = channelId,
+                messageId = AapVideoMessageId.MEDIA_ACK,
+                body = ackBody,
+                isControl = false,
+                encrypt = true,
+            )
+        }
+    }
+
+    private fun sendVideoFocusNotification(focused: Boolean) {
+        if (framingSession.sessionState.value !is FramingSessionState.Active) return
+        val focusBody = ProtoWireWriter().apply {
+            writeVarintField(1, if (focused) 1 else 2)
+            writeVarintField(2, 0)
+        }.toByteArray()
+        viewModelScope.launch {
+            framingSession.sendMessage(
+                channelId = AapChannelId.VIDEO,
+                messageId = AapVideoMessageId.VIDEO_FOCUS_NOTIFICATION,
+                body = focusBody,
+                isControl = false,
+                encrypt = true,
+            )
+        }
+    }
+
+    override fun onCleared() {
+        wifiSearchTimeoutJob?.cancel()
+        micHandler.close()
+        sensorProvider.close()
+        audioHandler.close()
+        videoDecoder.close()
+        framingSession.close()
+        nsdDiscovery.close()
+        tcpClient.close()
+        usbManager.close()
+        super.onCleared()
+    }
+
+    private data class UsbSlice(
+        val hostSupported: Boolean,
+        val devices: List<UsbDeviceSnapshot>,
+        val connection: UsbConnectionState,
+        val log: List<UsbEventLogEntry>,
+        val audioMode: Boolean,
+    )
+
+    private data class WifiSlice(
+        val mode: ConnectionMode,
+        val lastHost: String,
+        val lastPort: Int,
+        val searchError: String?,
+        val tcpState: TcpConnectionState,
+    )
+
+    private data class ExtraSettingsSlice(
+        val driverPosition: DriverPosition,
+        val autoStartFraming: Boolean,
+        val lastUsbVidPid: String,
+    )
+
+    private data class ProtocolSlice(
+        val scanning: Boolean,
+        val servers: List<DiscoveredHeadunitServer>,
+        val certInfo: TlsCertificateInfo?,
+        val generatingCert: Boolean,
+        val framingState: FramingSessionState,
+    )
+
+    private data class VideoSlice(
+        val config: VideoDecoderConfig,
+        val state: VideoDecoderState,
+        val telemetry: VideoTelemetry,
+        val touchTelemetry: TouchTelemetry,
+        val fullscreen: Boolean,
+    )
+
+    private data class MediaAndSensorsSlice(
+        val audioConfig: AudioSinkConfig,
+        val audioTelemetry: Map<AudioSinkType, AudioChannelTelemetry>,
+        val micTelemetry: MicrophoneTelemetry,
+        val sensorTelemetry: VehicleSensorTelemetry,
+        val driverPosition: DriverPosition,
+        val autoStartFraming: Boolean,
+        val lastUsbVidPid: String,
+    )
+
+    companion object {
+        private const val WIFI_SEARCH_TIMEOUT_MS = 15_000L
+    }
+}

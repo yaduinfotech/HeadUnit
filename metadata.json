@@ -1,0 +1,6 @@
+{
+  "name": "OpenHeadunit",
+  "description": "Aftermarket car head unit Android Auto receiver supporting USB AOA 2.0 and Wi-Fi projection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
