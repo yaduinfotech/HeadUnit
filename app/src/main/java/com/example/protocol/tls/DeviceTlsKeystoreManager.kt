@@ -82,12 +82,15 @@ class DeviceTlsKeystoreManager(
         }
         val keyPair = keyPairGenerator.generateKeyPair()
 
-        val notBefore = Date()
-        val calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-            time = notBefore
+        val now = Date()
+        val notBefore = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            time = now
+            add(Calendar.HOUR_OF_DAY, -NOT_BEFORE_CLOCK_SKEW_HOURS)
+        }.time
+        val notAfter = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            time = now
             add(Calendar.YEAR, CERT_VALIDITY_YEARS)
-        }
-        val notAfter = calendar.time
+        }.time
 
         val serialBytes = ByteArray(16).also { secureRandom.nextBytes(it) }
         val serial = BigInteger(1, serialBytes).let { if (it == BigInteger.ZERO) BigInteger.ONE else it }
@@ -220,6 +223,7 @@ class DeviceTlsKeystoreManager(
         private const val PREF_KEY_STORE_SECRET = "pkcs12_secret"
         private const val RSA_KEY_SIZE_BITS = 2048
         private const val CERT_VALIDITY_YEARS = 5
+        internal const val NOT_BEFORE_CLOCK_SKEW_HOURS = 24
         private const val CERT_COMMON_NAME = "OpenHeadunit Receiver"
         private const val CERT_ORGANIZATION = "OpenHeadunit"
 

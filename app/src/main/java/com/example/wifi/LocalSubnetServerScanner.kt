@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -13,6 +14,7 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Discovers standard Android Auto Head Unit Server instances listening on TCP port `5277`
@@ -49,56 +51,71 @@ class LocalSubnetServerScanner(
             "Probing port $port (${priorityHosts.size} priority + ${subnetHosts.size} LAN hosts)",
         )
 
-        var foundAny = false
+        val foundAny = AtomicBoolean(false)
         val semaphore = Semaphore(MAX_CONCURRENT_PROBES)
 
         // Phase 1: probe priority hosts (last saved, gateway, common hotspot IPs) immediately
         if (priorityHosts.isNotEmpty()) {
-            coroutineScope {
-                priorityHosts.map { host ->
-                    async {
-                        semaphore.withPermit {
-                            if (isPortOpen(host, port, PRIORITY_TIMEOUT_MS)) {
-                                foundAny = true
-                                val server = DiscoveredHeadunitServer(
-                                    serviceName = "Head Unit Server ($host)",
-                                    serviceType = "_tcp-probe.",
-                                    host = host,
-                                    port = port,
-                                )
-                                onLog(false, "SCAN", "Found Head Unit Server at $host:$port")
-                                onServerFound(server)
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
+            probeBatchUntilFirstFound(
+                hosts = priorityHosts,
+                port = port,
+                timeoutMs = PRIORITY_TIMEOUT_MS,
+                semaphore = semaphore,
+                foundAny = foundAny,
+                onServerFound = onServerFound,
+            )
         }
 
         // Phase 2: bounded parallel sweep across active /24 subnet(s)
-        if (!foundAny && subnetHosts.isNotEmpty()) {
+        if (!foundAny.get() && subnetHosts.isNotEmpty()) {
+            probeBatchUntilFirstFound(
+                hosts = subnetHosts,
+                port = port,
+                timeoutMs = SUBNET_TIMEOUT_MS,
+                semaphore = semaphore,
+                foundAny = foundAny,
+                onServerFound = onServerFound,
+            )
+        }
+
+        foundAny.get()
+    }
+
+    private suspend fun probeBatchUntilFirstFound(
+        hosts: List<String>,
+        port: Int,
+        timeoutMs: Int,
+        semaphore: Semaphore,
+        foundAny: AtomicBoolean,
+        onServerFound: (DiscoveredHeadunitServer) -> Unit,
+    ) {
+        try {
             coroutineScope {
-                subnetHosts.map { host ->
+                hosts.map { host ->
                     async {
+                        if (foundAny.get()) return@async
                         semaphore.withPermit {
-                            if (isPortOpen(host, port, SUBNET_TIMEOUT_MS)) {
-                                foundAny = true
-                                val server = DiscoveredHeadunitServer(
-                                    serviceName = "Head Unit Server ($host)",
-                                    serviceType = "_tcp-probe.",
-                                    host = host,
-                                    port = port,
-                                )
-                                onLog(false, "SCAN", "Found Head Unit Server at $host:$port")
-                                onServerFound(server)
+                            if (foundAny.get()) return@withPermit
+                            if (isPortOpen(host, port, timeoutMs)) {
+                                if (foundAny.compareAndSet(false, true)) {
+                                    val server = DiscoveredHeadunitServer(
+                                        serviceName = "Head Unit Server ($host)",
+                                        serviceType = "_tcp-probe.",
+                                        host = host,
+                                        port = port,
+                                    )
+                                    onLog(false, "SCAN", "Found Head Unit Server at $host:$port")
+                                    onServerFound(server)
+                                    this@coroutineScope.cancel()
+                                }
                             }
                         }
                     }
                 }.awaitAll()
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            if (!foundAny.get()) throw ce
         }
-
-        foundAny
     }
 
     private fun isPortOpen(host: String, port: Int, timeoutMs: Int): Boolean {

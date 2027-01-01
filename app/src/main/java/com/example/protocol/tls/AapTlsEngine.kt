@@ -41,7 +41,11 @@ class AapTlsEngine(
         }
         val chunks = mutableListOf<ByteArray>()
         var total = 0
+        var guard = 0
         while (sslEngine.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
+            if (++guard > MAX_HANDSHAKE_STEPS) {
+                throw IllegalStateException("TLS handshake wrap made no progress")
+            }
             val out = ByteBuffer.allocate(netBufferSize)
             val result = sslEngine.wrap(emptyBuffer, out)
             when (result.status) {
@@ -60,7 +64,10 @@ class AapTlsEngine(
                     netBufferSize = maxOf(netBufferSize * 2, sslEngine.session.packetBufferSize)
                 }
 
-                SSLEngineResult.Status.CLOSED -> return null
+                SSLEngineResult.Status.CLOSED -> {
+                    throw IllegalStateException("TLS handshake closed or rejected by server")
+                }
+
                 SSLEngineResult.Status.BUFFER_UNDERFLOW -> break
             }
         }
@@ -83,9 +90,14 @@ class AapTlsEngine(
         inboundNetBuffer.flip()
         try {
             var keepGoing = true
+            var guard = 0
             while (keepGoing &&
+                inboundNetBuffer.hasRemaining() &&
                 sslEngine.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP
             ) {
+                if (++guard > MAX_HANDSHAKE_STEPS) {
+                    throw IllegalStateException("TLS handshake unwrap made no progress")
+                }
                 val appOut = ByteBuffer.allocate(appBufferSize)
                 val result = sslEngine.unwrap(inboundNetBuffer, appOut)
                 when (result.status) {
@@ -102,7 +114,7 @@ class AapTlsEngine(
                     }
 
                     SSLEngineResult.Status.CLOSED -> {
-                        keepGoing = false
+                        throw IllegalStateException("TLS handshake closed or rejected by server")
                     }
                 }
             }
@@ -199,5 +211,9 @@ class AapTlsEngine(
             inboundNetBuffer = grown
         }
         inboundNetBuffer.put(data)
+    }
+
+    companion object {
+        private const val MAX_HANDSHAKE_STEPS = 32
     }
 }

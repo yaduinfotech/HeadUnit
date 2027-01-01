@@ -23,7 +23,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLEngineResult
+import javax.net.ssl.SSLException
 
 /**
  * Multiplexed Android Auto framing and TLS 1.2 session running over any [ProjectionTransport]
@@ -36,9 +38,16 @@ import javax.net.ssl.SSLEngineResult
  *    into [incomingMessages] for Video, Audio, Touch Input, and Sensor channels (Steps 3–4).
  */
 class AapFramingSession(
-    private val keystoreManager: DeviceTlsKeystoreManager,
+    private val keystoreManager: DeviceTlsKeystoreManager? = null,
     private val serviceDiscoveryConfigProvider: () -> ServiceDiscoveryConfig = { ServiceDiscoveryConfig() },
     private val onLog: (isError: Boolean, tag: String, message: String) -> Unit = { _, _, _ -> },
+    private val handshakeStageTimeoutMs: Long = DEFAULT_HANDSHAKE_STAGE_TIMEOUT_MS,
+    private val handshakeReadTimeoutMs: Int = DEFAULT_HANDSHAKE_READ_TIMEOUT_MS,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val ensureKeystoreReady: suspend () -> Unit = { keystoreManager?.ensureKeystoreReady() },
+    private val sslEngineProvider: suspend () -> SSLEngine = {
+        requireNotNull(keystoreManager) { "TLS keystore manager is not configured" }.createClientSslEngine()
+    },
 ) : Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -65,6 +74,9 @@ class AapFramingSession(
 
     @Volatile
     private var negotiatedVersion: AapProtocolVersion? = null
+
+    @Volatile
+    private var stageDeadlineMs: Long? = null
 
     private var readerJob: Job? = null
     private var pendingReadBuffer = ByteArray(0)
@@ -112,6 +124,7 @@ class AapFramingSession(
         transport = null
         reassembler.reset()
         pendingReadBuffer = ByteArray(0)
+        stageDeadlineMs = null
         _openChannels.value = emptySet()
         if (_sessionState.value !is FramingSessionState.Idle) {
             _sessionState.value = FramingSessionState.Closed
@@ -204,6 +217,7 @@ class AapFramingSession(
     private suspend fun runSessionLoop(activeTransport: ProjectionTransport) {
         try {
             _sessionState.value = FramingSessionState.NegotiatingVersion(activeTransport.transportName)
+            stageDeadlineMs = clockMs() + handshakeStageTimeoutMs
             onLog(false, "AAP", "Sending VERSION_REQUEST (0x0001) over ${activeTransport.transportName}")
 
             val versionReq = AapFrameCodec.encodeVersionRequest()
@@ -224,6 +238,7 @@ class AapFramingSession(
             }
 
             while (scope.isActive && activeTransport.isOpen) {
+                checkHandshakeDeadline()
                 val rawFrame = readNextFrame(activeTransport) ?: continue
                 recordRx(
                     rawFrame.header.channelId,
@@ -252,13 +267,28 @@ class AapFramingSession(
                 handleIncomingMessage(activeTransport, message)
             }
 
-            if (_sessionState.value !is FramingSessionState.Error) {
-                _sessionState.value = FramingSessionState.Closed
+            when (_sessionState.value) {
+                is FramingSessionState.NegotiatingVersion -> {
+                    throw IllegalStateException("Server closed connection during version check")
+                }
+
+                is FramingSessionState.TlsHandshake -> {
+                    throw IllegalStateException("Server closed connection during TLS handshake")
+                }
+
+                is FramingSessionState.Error -> Unit
+                else -> _sessionState.value = FramingSessionState.Closed
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            val msg = e.message ?: e.javaClass.simpleName
+            val msg = formatSessionError(e)
+            stageDeadlineMs = null
+            tlsEngine?.close()
+            tlsEngine = null
+            reassembler.reset()
+            pendingReadBuffer = ByteArray(0)
+            _openChannels.value = emptySet()
             _sessionState.value = FramingSessionState.Error(msg)
             onLog(true, "AAP", "Framing session error: $msg")
         }
@@ -282,12 +312,14 @@ class AapFramingSession(
                 }
 
                 AapControlMessageId.SSL_HANDSHAKE -> {
-                    val engine = tlsEngine ?: return
+                    val engine = tlsEngine
+                        ?: throw IllegalStateException("Unexpected TLS handshake frame before version negotiation")
                     engine.consumeHandshakeData(message.payload)
                     flushTlsHandshakeOutbound(engine)
                     if (engine.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED ||
                         engine.handshakeStatus == SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING
                     ) {
+                        stageDeadlineMs = null
                         val ver = negotiatedVersion ?: AapProtocolVersion(1, 6)
                         sendMessage(
                             channelId = AapChannelId.CONTROL,
@@ -449,9 +481,14 @@ class AapFramingSession(
         version: AapProtocolVersion,
     ) {
         _sessionState.value = FramingSessionState.TlsHandshake(activeTransport.transportName, version)
-        val sslEngine = keystoreManager.createClientSslEngine()
+        // Pause deadline while ensuring the RSA-2048 keystore exists so first-run keygen
+        // never consumes the 8-second TLS handshake timeout.
+        stageDeadlineMs = null
+        ensureKeystoreReady()
+        val sslEngine = sslEngineProvider()
         val engine = AapTlsEngine(sslEngine)
         tlsEngine = engine
+        stageDeadlineMs = clockMs() + handshakeStageTimeoutMs
         engine.beginHandshake()
         onLog(false, "TLS", "Initiating framed TLS 1.2 handshake (ClientHello)")
         flushTlsHandshakeOutbound(engine)
@@ -510,11 +547,13 @@ class AapFramingSession(
 
         val scratch = ByteArray(maxOf(4_096, length))
         while (out.size() < length) {
-            val read = activeTransport.read(scratch)
+            val readTimeoutMs = currentReadTimeoutMs()
+            val read = activeTransport.read(scratch, readTimeoutMs)
             if (read < 0) {
                 throw IllegalStateException("Transport closed while reading frame bytes")
             }
             if (read == 0) {
+                checkHandshakeDeadline()
                 if (out.size() == 0) return null // Idle timeout between frames
                 continue
             }
@@ -526,6 +565,44 @@ class AapFramingSession(
             }
         }
         return out.toByteArray()
+    }
+
+    private fun currentReadTimeoutMs(): Int {
+        val deadline = stageDeadlineMs ?: return ProjectionTransport.DEFAULT_TRANSFER_TIMEOUT_MS
+        val remainingMs = deadline - clockMs()
+        if (remainingMs <= 0L) {
+            throwHandshakeTimeoutException()
+        }
+        return remainingMs.coerceIn(1L, handshakeReadTimeoutMs.toLong()).toInt()
+    }
+
+    private fun checkHandshakeDeadline() {
+        val deadline = stageDeadlineMs ?: return
+        if (clockMs() >= deadline) {
+            throwHandshakeTimeoutException()
+        }
+    }
+
+    private fun throwHandshakeTimeoutException(): Nothing {
+        val timeoutSeconds = ((handshakeStageTimeoutMs + 500L) / 1_000L).coerceAtLeast(1L)
+        val msg = when (_sessionState.value) {
+            is FramingSessionState.NegotiatingVersion ->
+                "Server did not reply to version request (timed out after ${timeoutSeconds}s)"
+            is FramingSessionState.TlsHandshake ->
+                "TLS handshake timed out after ${timeoutSeconds}s"
+            else ->
+                "Handshake timed out after ${timeoutSeconds}s"
+        }
+        throw IllegalStateException(msg)
+    }
+
+    private fun formatSessionError(error: Exception): String {
+        val raw = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+        return if (error is SSLException) {
+            "TLS handshake rejected: $raw"
+        } else {
+            raw
+        }
     }
 
     private fun recordTx(channelId: Int, bytes: Long) {
@@ -540,5 +617,10 @@ class AapFramingSession(
             val prev = current[channelId] ?: ChannelTelemetry(channelId)
             current + (channelId to prev.copy(rxFrames = prev.rxFrames + 1, rxBytes = prev.rxBytes + bytes))
         }
+    }
+
+    companion object {
+        const val DEFAULT_HANDSHAKE_STAGE_TIMEOUT_MS = 8_000L
+        const val DEFAULT_HANDSHAKE_READ_TIMEOUT_MS = 1_000
     }
 }

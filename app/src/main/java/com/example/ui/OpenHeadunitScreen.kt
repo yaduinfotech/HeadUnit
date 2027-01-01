@@ -749,6 +749,15 @@ private data class ConnectionCardUiModel(
     val onSecondaryAction: (() -> Unit)? = null,
 )
 
+internal fun handshakeStageLabel(framingState: FramingSessionState): String = when (framingState) {
+    FramingSessionState.Idle -> "Starting session..."
+    is FramingSessionState.NegotiatingVersion -> "Waiting for server version..."
+    is FramingSessionState.TlsHandshake -> "Securing connection (TLS)..."
+    is FramingSessionState.Active -> "Android Auto is ready"
+    is FramingSessionState.Closed -> "Session closed by server"
+    is FramingSessionState.Error -> framingState.message
+}
+
 private fun resolveWifiCardModel(
     tcpState: TcpConnectionState,
     framingState: FramingSessionState,
@@ -782,10 +791,20 @@ private fun resolveWifiCardModel(
                 onSecondaryAction = onOpenProjection,
             )
 
+            is FramingSessionState.Closed -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.ERROR,
+                headline = "Session Closed",
+                statusText = "Session closed by server",
+                primaryLabel = "Retry",
+                onPrimaryAction = onRetryProjection,
+                secondaryLabel = "Disconnect",
+                onSecondaryAction = onDisconnectWifi,
+            )
+
             else -> ConnectionCardUiModel(
                 phase = SimpleConnectionPhase.CONNECTING,
                 headline = "Starting Android Auto",
-                statusText = "Finishing secure connection...",
+                statusText = handshakeStageLabel(framingState),
                 primaryLabel = "Cancel",
                 onPrimaryAction = onDisconnectWifi,
             )
@@ -877,10 +896,20 @@ private fun resolveUsbCardModel(
                 onSecondaryAction = onOpenProjection,
             )
 
+            is FramingSessionState.Closed -> ConnectionCardUiModel(
+                phase = SimpleConnectionPhase.ERROR,
+                headline = "Session Closed",
+                statusText = "Session closed by server",
+                primaryLabel = "Retry",
+                onPrimaryAction = onRetryProjection,
+                secondaryLabel = "Disconnect",
+                onSecondaryAction = onDisconnectUsb,
+            )
+
             else -> ConnectionCardUiModel(
                 phase = SimpleConnectionPhase.CONNECTING,
                 headline = "Starting Android Auto",
-                statusText = "Finishing secure connection...",
+                statusText = handshakeStageLabel(framingState),
                 primaryLabel = "Cancel",
                 onPrimaryAction = onDisconnectUsb,
             )
