@@ -74,6 +74,8 @@ class MainActivity : ComponentActivity() {
                     onToggleAudioSink = viewModel::toggleAudioSink,
                     onSelectAudioCodec = viewModel::selectAudioCodec,
                     onSelectEqPreset = viewModel::selectEqPreset,
+                    onSelectSpeedVolumeLevel = viewModel::selectSpeedVolumeLevel,
+                    onToggleBtAutoConnect = viewModel::setBtAutoConnectEnabled,
                     onDismissReverseCamera = { viewModel.setReverseCameraActive(false) },
                     onResetSettings = viewModel::resetSettingsToDefaults,
                     onSelectFps = viewModel::setVideoFps,

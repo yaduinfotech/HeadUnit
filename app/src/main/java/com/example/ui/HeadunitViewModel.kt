@@ -13,6 +13,11 @@ import com.example.audio.AudioSinkConfig
 import com.example.audio.AudioSinkType
 import com.example.audio.EqPreset
 import com.example.audio.MultiChannelAudioHandler
+import com.example.audio.SpeedVolumeController
+import com.example.audio.SpeedVolumeLevel
+import com.example.bluetooth.BluetoothHfpMonitorService
+import com.example.bluetooth.BluetoothMonitorState
+import com.example.bluetooth.BluetoothMonitorStatus
 import com.example.camera.ReverseGearIntentParser
 import com.example.data.HeadunitSettings
 import com.example.data.HeadunitSettingsRepository
@@ -108,6 +113,10 @@ data class HeadunitUiState(
     val audioTelemetry: Map<AudioSinkType, AudioChannelTelemetry> = emptyMap(),
     val eqPreset: EqPreset = EqPreset.FLAT,
     val eqEffectAvailable: Boolean = true,
+    val speedVolumeLevel: SpeedVolumeLevel = SpeedVolumeLevel.OFF,
+    val speedVolumeGain: Float = 1.0f,
+    val btAutoConnectEnabled: Boolean = false,
+    val bluetoothMonitorState: BluetoothMonitorState = BluetoothMonitorState(),
     val isReverseCameraActive: Boolean = false,
     val driverPosition: DriverPosition = DriverPosition.LEFT,
     val nightModePreference: NightModePreference = NightModePreference.AUTO,
@@ -146,8 +155,12 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     private val _touchTelemetry = MutableStateFlow(TouchTelemetry())
     private val _isFullscreenProjection = MutableStateFlow(false)
     private val _isReverseCameraActive = MutableStateFlow(false)
+    private val _speedVolumeLevel = MutableStateFlow(SpeedVolumeLevel.OFF)
+    private val _speedVolumeGain = MutableStateFlow(1.0f)
+    private val _btAutoConnectEnabled = MutableStateFlow(false)
     private val _driverPosition = MutableStateFlow(DriverPosition.LEFT)
     private val _autoStartFraming = MutableStateFlow(true)
+    private val speedVolumeController = SpeedVolumeController()
 
     private val tcpClient = TcpHeadunitClient(onLog = sharedLogger)
     private val nsdDiscovery = NsdServerDiscovery(appContext, onLog = sharedLogger)
@@ -204,12 +217,22 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         EqAndReverseSlice(eqPreset, eqAvailable, reverseActive)
     }
 
+    private val svcAndBtFlow = combine(
+        _speedVolumeLevel,
+        _speedVolumeGain,
+        _btAutoConnectEnabled,
+        BluetoothMonitorStatus.state,
+    ) { level, gain, btEnabled, btState ->
+        SvcAndBtSlice(level, gain, btEnabled, btState)
+    }
+
     private val extraSettingsFlow = combine(
         _driverPosition,
         _autoStartFraming,
         _lastUsbVidPid,
         eqAndReverseFlow,
-    ) { driverPos, autoStart, lastUsb, eqAndReverse ->
+        svcAndBtFlow,
+    ) { driverPos, autoStart, lastUsb, eqAndReverse, svcAndBt ->
         ExtraSettingsSlice(
             driverPosition = driverPos,
             autoStartFraming = autoStart,
@@ -217,6 +240,10 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
             eqPreset = eqAndReverse.eqPreset,
             eqEffectAvailable = eqAndReverse.eqEffectAvailable,
             isReverseCameraActive = eqAndReverse.isReverseCameraActive,
+            speedVolumeLevel = svcAndBt.speedVolumeLevel,
+            speedVolumeGain = svcAndBt.speedVolumeGain,
+            btAutoConnectEnabled = svcAndBt.btAutoConnectEnabled,
+            bluetoothMonitorState = svcAndBt.bluetoothMonitorState,
         )
     }
 
@@ -306,6 +333,10 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 eqPreset = extra.eqPreset,
                 eqEffectAvailable = extra.eqEffectAvailable,
                 isReverseCameraActive = extra.isReverseCameraActive,
+                speedVolumeLevel = extra.speedVolumeLevel,
+                speedVolumeGain = extra.speedVolumeGain,
+                btAutoConnectEnabled = extra.btAutoConnectEnabled,
+                bluetoothMonitorState = extra.bluetoothMonitorState,
             )
         }
 
@@ -346,6 +377,10 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 audioTelemetry = media.audioTelemetry,
                 eqPreset = media.eqPreset,
                 eqEffectAvailable = media.eqEffectAvailable,
+                speedVolumeLevel = media.speedVolumeLevel,
+                speedVolumeGain = media.speedVolumeGain,
+                btAutoConnectEnabled = media.btAutoConnectEnabled,
+                bluetoothMonitorState = media.bluetoothMonitorState,
                 isReverseCameraActive = media.isReverseCameraActive,
                 driverPosition = media.driverPosition,
                 nightModePreference = media.sensorTelemetry.nightModePreference,
@@ -363,6 +398,7 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
 
         usbManager.start()
         sensorProvider.start()
+        BluetoothMonitorStatus.refreshCapabilities(appContext)
 
         viewModelScope.launch {
             runCatching { settingsRepository.settingsFlow.first() }
@@ -370,6 +406,45 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 .onFailure { err ->
                     sharedLogger(true, "CFG", "Settings load failed: ${err.message}")
                 }
+        }
+        // Keep Settings toggle synced if user taps "Stop" on the BT monitor notification
+        viewModelScope.launch {
+            settingsRepository.settingsFlow.collect { saved ->
+                if (_btAutoConnectEnabled.value != saved.btAutoConnectEnabled) {
+                    _btAutoConnectEnabled.value = saved.btAutoConnectEnabled
+                }
+            }
+        }
+        // Feed live GPS velocity into the speed-sensitive volume controller
+        viewModelScope.launch {
+            combine(sensorProvider.telemetry, _speedVolumeLevel) { telemetry, level ->
+                Triple(telemetry.hasGpsFix, telemetry.speedMetersPerSec, level)
+            }.collect { (hasFix, speedMs, level) ->
+                val gain = speedVolumeController.updateAndComputeGain(
+                    level = level,
+                    rawSpeedMetersPerSec = speedMs,
+                    hasGpsFix = hasFix,
+                )
+                _speedVolumeGain.value = gain
+                audioHandler.setSpeedVolumeGain(gain)
+            }
+        }
+        // Report active/connecting projection state so BT HFP won't interrupt an active session
+        viewModelScope.launch {
+            combine(
+                usbManager.connectionState,
+                tcpClient.connectionState,
+                framingSession.sessionState,
+            ) { usbState, tcpState, frameState ->
+                usbState is UsbConnectionState.Connected ||
+                    usbState is UsbConnectionState.Handshaking ||
+                    usbState is UsbConnectionState.WaitingForReenumeration ||
+                    tcpState is TcpConnectionState.Connected ||
+                    tcpState is TcpConnectionState.Connecting ||
+                    frameState is FramingSessionState.Active
+            }.collect { busy ->
+                BluetoothMonitorStatus.isProjectionBusy = busy
+            }
         }
         viewModelScope.launch {
             runCatching { tlsKeystoreManager.ensureKeystoreReady() }
@@ -706,9 +781,26 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         )
         audioHandler.updateConfig(saved.audioSinkConfig)
         audioHandler.setEqPreset(saved.eqPreset)
+        _speedVolumeLevel.value = saved.speedVolumeLevel
+        if (!saved.speedVolumeLevel.isEnabled) {
+            speedVolumeController.reset()
+            _speedVolumeGain.value = 1.0f
+            audioHandler.setSpeedVolumeGain(1.0f)
+        }
+        sensorProvider.setSpeedVolumeActive(saved.speedVolumeLevel.isEnabled)
         sensorProvider.setNightModePreference(saved.nightModePreference)
         sensorProvider.setGpsSensorEnabled(saved.gpsSensorEnabled)
         micHandler.setEnabled(saved.microphoneEnabled)
+        _btAutoConnectEnabled.value = saved.btAutoConnectEnabled
+        if (saved.btAutoConnectEnabled) {
+            val started = BluetoothHfpMonitorService.start(appContext)
+            if (!started) {
+                _btAutoConnectEnabled.value = false
+                viewModelScope.launch { settingsRepository.setBtAutoConnectEnabled(false) }
+            }
+        } else {
+            BluetoothHfpMonitorService.stop(appContext)
+        }
     }
 
     fun selectTab(tab: CockpitTab) {
@@ -759,6 +851,22 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     fun handleIncomingIntent(intent: Intent?) {
         ReverseGearIntentParser.parseReverseState(intent)?.let { reverseActive ->
             setReverseCameraActive(reverseActive)
+            return
+        }
+        if (intent?.getBooleanExtra(BluetoothHfpMonitorService.EXTRA_BT_HFP_AUTO_WIFI, false) == true) {
+            val btName = intent.getStringExtra(BluetoothHfpMonitorService.EXTRA_BT_DEVICE_NAME)
+            val alreadyBusy = usbManager.connectionState.value is UsbConnectionState.Connected ||
+                tcpClient.connectionState.value is TcpConnectionState.Connected ||
+                tcpClient.connectionState.value is TcpConnectionState.Connecting
+            if (!alreadyBusy) {
+                sharedLogger(
+                    false,
+                    "BT",
+                    "Hands-free connected (${btName ?: "car Bluetooth"}) — starting Wi-Fi search",
+                )
+                _activeTab.value = CockpitTab.WIFI
+                startWifiAutoSearch()
+            }
             return
         }
         usbManager.handleAttachedIntent(intent)
@@ -1016,6 +1124,38 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         sharedLogger(false, "EQ", "Equalizer preset set to ${preset.label}")
     }
 
+    fun selectSpeedVolumeLevel(level: SpeedVolumeLevel) {
+        _speedVolumeLevel.value = level
+        if (!level.isEnabled) {
+            speedVolumeController.reset()
+            _speedVolumeGain.value = 1.0f
+            audioHandler.setSpeedVolumeGain(1.0f)
+        }
+        sensorProvider.setSpeedVolumeActive(level.isEnabled)
+        viewModelScope.launch { settingsRepository.setSpeedVolumeLevel(level) }
+        sharedLogger(false, "SVC", "Speed-sensitive volume set to ${level.label}")
+    }
+
+    fun setBtAutoConnectEnabled(enabled: Boolean) {
+        BluetoothMonitorStatus.refreshCapabilities(appContext)
+        if (enabled) {
+            val started = BluetoothHfpMonitorService.start(appContext)
+            _btAutoConnectEnabled.value = started
+            viewModelScope.launch { settingsRepository.setBtAutoConnectEnabled(started) }
+            sharedLogger(
+                !started,
+                "BT",
+                if (started) "Bluetooth HFP auto-connect monitor started"
+                else "Cannot start Bluetooth monitor (check permission/hardware)",
+            )
+        } else {
+            BluetoothHfpMonitorService.stop(appContext)
+            _btAutoConnectEnabled.value = false
+            viewModelScope.launch { settingsRepository.setBtAutoConnectEnabled(false) }
+            sharedLogger(false, "BT", "Bluetooth HFP auto-connect monitor stopped")
+        }
+    }
+
     fun setReverseCameraActive(active: Boolean) {
         if (_isReverseCameraActive.value == active) return
         _isReverseCameraActive.value = active
@@ -1074,6 +1214,7 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     fun refreshRuntimePermissions() {
         micHandler.refreshPermissionState()
         sensorProvider.refreshPermissions()
+        BluetoothMonitorStatus.refreshCapabilities(appContext)
     }
 
     fun resetSettingsToDefaults() {
@@ -1238,6 +1379,13 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         val isReverseCameraActive: Boolean,
     )
 
+    private data class SvcAndBtSlice(
+        val speedVolumeLevel: SpeedVolumeLevel,
+        val speedVolumeGain: Float,
+        val btAutoConnectEnabled: Boolean,
+        val bluetoothMonitorState: BluetoothMonitorState,
+    )
+
     private data class ExtraSettingsSlice(
         val driverPosition: DriverPosition,
         val autoStartFraming: Boolean,
@@ -1245,6 +1393,10 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         val eqPreset: EqPreset,
         val eqEffectAvailable: Boolean,
         val isReverseCameraActive: Boolean,
+        val speedVolumeLevel: SpeedVolumeLevel,
+        val speedVolumeGain: Float,
+        val btAutoConnectEnabled: Boolean,
+        val bluetoothMonitorState: BluetoothMonitorState,
     )
 
     private data class ProtocolSlice(
@@ -1274,6 +1426,10 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         val eqPreset: EqPreset,
         val eqEffectAvailable: Boolean,
         val isReverseCameraActive: Boolean,
+        val speedVolumeLevel: SpeedVolumeLevel,
+        val speedVolumeGain: Float,
+        val btAutoConnectEnabled: Boolean,
+        val bluetoothMonitorState: BluetoothMonitorState,
     )
 
     companion object {

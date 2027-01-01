@@ -61,6 +61,9 @@ import com.example.audio.AudioCodecFormat
 import com.example.audio.AudioSinkConfig
 import com.example.audio.AudioSinkType
 import com.example.audio.EqPreset
+import com.example.audio.SpeedVolumeController
+import com.example.audio.SpeedVolumeLevel
+import com.example.bluetooth.BluetoothMonitorState
 import com.example.mic.MicrophoneTelemetry
 import com.example.protocol.AapChannelId
 import com.example.protocol.DriverPosition
@@ -108,9 +111,11 @@ fun SettingsCategoryListPanel(
     videoConfig: VideoDecoderConfig,
     audioConfig: AudioSinkConfig,
     eqPreset: EqPreset,
+    speedVolumeLevel: SpeedVolumeLevel,
     nightModePreference: NightModePreference,
     microphoneTelemetry: MicrophoneTelemetry,
     autoStartFraming: Boolean,
+    btAutoConnectEnabled: Boolean,
     onSelectCategory: (SettingsCategory) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -125,6 +130,9 @@ fun SettingsCategoryListPanel(
         }
         append(if (parts.isEmpty()) "Bluetooth only" else parts.joinToString(", "))
         append(" • ${eqPreset.label}")
+        if (speedVolumeLevel.isEnabled) {
+            append(" • SVC ${speedVolumeLevel.label}")
+        }
     }
     val micSummary = if (microphoneTelemetry.enabledInSettings && microphoneTelemetry.permissionGranted) {
         "Mic on"
@@ -181,7 +189,7 @@ fun SettingsCategoryListPanel(
                     SettingsCategory.DISPLAY -> "${videoConfig.resolution.shortLabel} • ${videoConfig.targetFps} fps"
                     SettingsCategory.AUDIO -> activeAudioSummary
                     SettingsCategory.VOICE_SENSORS -> "$micSummary • ${nightModePreference.shortLabel}"
-                    SettingsCategory.CONNECTION -> "${if (connectionMode == ConnectionMode.USB_AOA) "USB" else "Wi-Fi"}${if (autoStartFraming) " • Auto" else ""}"
+                    SettingsCategory.CONNECTION -> "${if (connectionMode == ConnectionMode.USB_AOA) "USB" else "Wi-Fi"}${if (autoStartFraming) " • Auto" else ""}${if (btAutoConnectEnabled) " • BT" else ""}"
                     SettingsCategory.SYSTEM -> "Security & reset"
                 }
                 val (gradTop, gradBottom) = when (category) {
@@ -272,6 +280,10 @@ fun SettingsCategoryDetailPanel(
     audioConfig: AudioSinkConfig,
     eqPreset: EqPreset,
     eqEffectAvailable: Boolean,
+    speedVolumeLevel: SpeedVolumeLevel,
+    speedVolumeGain: Float,
+    btAutoConnectEnabled: Boolean,
+    bluetoothMonitorState: BluetoothMonitorState,
     driverPosition: DriverPosition,
     nightModePreference: NightModePreference,
     microphoneTelemetry: MicrophoneTelemetry,
@@ -289,6 +301,8 @@ fun SettingsCategoryDetailPanel(
     onToggleSink: (AudioSinkType, Boolean) -> Unit,
     onSelectCodec: (AudioCodecFormat) -> Unit,
     onSelectEqPreset: (EqPreset) -> Unit,
+    onSelectSpeedVolumeLevel: (SpeedVolumeLevel) -> Unit,
+    onToggleBtAutoConnect: (Boolean) -> Unit,
     onSelectDriverPosition: (DriverPosition) -> Unit,
     onSelectNightMode: (NightModePreference) -> Unit,
     onToggleMicrophone: (Boolean) -> Unit,
@@ -459,6 +473,14 @@ fun SettingsCategoryDetailPanel(
                         effectAvailable = eqEffectAvailable,
                         onSelectPreset = onSelectEqPreset,
                     )
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
+
+                    SpeedVolumeSection(
+                        selectedLevel = speedVolumeLevel,
+                        currentGain = speedVolumeGain,
+                        sensorTelemetry = sensorTelemetry,
+                        onSelectLevel = onSelectSpeedVolumeLevel,
+                    )
                 }
 
                 SettingsCategory.VOICE_SENSORS -> {
@@ -547,6 +569,23 @@ fun SettingsCategoryDetailPanel(
                         checked = aoaAudioModeEnabled,
                         onCheckedChange = onToggleAoaAudioMode,
                         tag = "settings_toggle_aoa_audio",
+                    )
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
+
+                    CarToggleRow(
+                        title = "Bluetooth auto-start",
+                        subtitle = when {
+                            !bluetoothMonitorState.isBluetoothAvailable -> "Bluetooth unavailable on device"
+                            !bluetoothMonitorState.permissionGranted -> "Allow Bluetooth access to auto-start"
+                            btAutoConnectEnabled && bluetoothMonitorState.connectedDeviceName != null ->
+                                "Connected: ${bluetoothMonitorState.connectedDeviceName}"
+                            btAutoConnectEnabled && bluetoothMonitorState.isServiceRunning ->
+                                "Listening in background"
+                            else -> "Launch Wi-Fi when hands-free connects"
+                        },
+                        checked = btAutoConnectEnabled && bluetoothMonitorState.isBluetoothAvailable && bluetoothMonitorState.permissionGranted,
+                        onCheckedChange = onToggleBtAutoConnect,
+                        tag = "settings_toggle_bt_autoconnect",
                     )
                 }
 
@@ -1132,4 +1171,86 @@ private fun EqContourPreview(curve: FloatArray) {
         }
     }
 }
+
+@Composable
+private fun SpeedVolumeSection(
+    selectedLevel: SpeedVolumeLevel,
+    currentGain: Float,
+    sensorTelemetry: VehicleSensorTelemetry,
+    onSelectLevel: (SpeedVolumeLevel) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val statusText = SpeedVolumeController.formatStatusLabel(
+        level = selectedLevel,
+        permissionGranted = sensorTelemetry.gpsPermissionGranted,
+        hasGpsFix = sensorTelemetry.hasGpsFix,
+        speedKmh = sensorTelemetry.speedMetersPerSec * SpeedVolumeController.MS_TO_KMH,
+        gain = currentGain,
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Speed-sensitive volume",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (selectedLevel.isEnabled && sensorTelemetry.hasGpsFix) cs.primary else cs.onSurfaceVariant,
+                    modifier = Modifier.testTag("settings_svc_status"),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SpeedVolumeLevel.entries.forEach { level ->
+                val isSelected = selectedLevel == level
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectLevel(level) }
+                        .testTag("settings_svc_${level.name.lowercase()}"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) cs.primaryContainer else cs.surfaceVariant,
+                    border = if (isSelected) BorderStroke(1.5.dp, cs.primary) else null,
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = level.label,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 16.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 

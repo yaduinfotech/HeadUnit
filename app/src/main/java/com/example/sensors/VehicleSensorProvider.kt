@@ -92,6 +92,9 @@ class VehicleSensorProvider(
     @Volatile
     private var gpsEnabled: Boolean = false
 
+    @Volatile
+    private var speedVolumeActive: Boolean = false
+
     private var lightListenerRegistered = false
     private var locationListenerRegistered = false
     private var batteryReceiverRegistered = false
@@ -216,6 +219,13 @@ class VehicleSensorProvider(
         updateLocationRegistration()
     }
 
+    fun setSpeedVolumeActive(active: Boolean) {
+        if (speedVolumeActive == active) return
+        speedVolumeActive = active
+        _telemetry.update { it.copy(gpsPermissionGranted = hasLocationPermission()) }
+        updateLocationRegistration()
+    }
+
     fun handleSensorStartRequest(sensorType: Int): Boolean {
         val supported = when (sensorType) {
             AapSensorType.SENSOR_DRIVING_STATUS,
@@ -252,7 +262,7 @@ class VehicleSensorProvider(
     @SuppressLint("MissingPermission")
     private fun updateLocationRegistration() {
         val lm = locationManager ?: return
-        val shouldListen = gpsEnabled && hasLocationPermission()
+        val shouldListen = (gpsEnabled || speedVolumeActive) && hasLocationPermission()
         if (shouldListen && !locationListenerRegistered) {
             runCatching {
                 val provider = when {

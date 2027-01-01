@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.audio.AudioCodecFormat
 import com.example.audio.AudioSinkConfig
 import com.example.audio.EqPreset
+import com.example.audio.SpeedVolumeLevel
 import com.example.protocol.DriverPosition
 import com.example.protocol.NightModePreference
 import com.example.ui.ConnectionMode
@@ -41,6 +42,8 @@ data class HeadunitSettings(
     val autoStartFraming: Boolean = true,
     val lastUsbVidPid: String = "",
     val eqPreset: EqPreset = EqPreset.FLAT,
+    val speedVolumeLevel: SpeedVolumeLevel = SpeedVolumeLevel.OFF,
+    val btAutoConnectEnabled: Boolean = false,
 )
 
 /**
@@ -78,6 +81,10 @@ class HeadunitSettingsRepository(context: Context) {
         val eqPreset = EqPreset.entries.firstOrNull { it.name == eqPresetName }
             ?: EqPreset.FLAT
 
+        val speedVolName = prefs[KEY_SPEED_VOLUME_LEVEL]
+        val speedVolumeLevel = SpeedVolumeLevel.entries.firstOrNull { it.name == speedVolName }
+            ?: SpeedVolumeLevel.OFF
+
         HeadunitSettings(
             connectionMode = mode,
             wifiHost = prefs[KEY_WIFI_HOST].orEmpty(),
@@ -101,6 +108,8 @@ class HeadunitSettingsRepository(context: Context) {
             autoStartFraming = prefs[KEY_AUTO_START_FRAMING] ?: true,
             lastUsbVidPid = prefs[KEY_LAST_USB_VID_PID].orEmpty(),
             eqPreset = eqPreset,
+            speedVolumeLevel = speedVolumeLevel,
+            btAutoConnectEnabled = prefs[KEY_BT_AUTO_CONNECT] ?: false,
         )
     }
 
@@ -175,6 +184,14 @@ class HeadunitSettingsRepository(context: Context) {
         dataStore.edit { it[KEY_EQ_PRESET] = preset.name }
     }
 
+    suspend fun setSpeedVolumeLevel(level: SpeedVolumeLevel) {
+        dataStore.edit { it[KEY_SPEED_VOLUME_LEVEL] = level.name }
+    }
+
+    suspend fun setBtAutoConnectEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_BT_AUTO_CONNECT] = enabled }
+    }
+
     suspend fun resetToDefaults() {
         dataStore.edit { it.clear() }
     }
@@ -199,5 +216,7 @@ class HeadunitSettingsRepository(context: Context) {
         private val KEY_AUTO_START_FRAMING = booleanPreferencesKey("auto_start_framing")
         private val KEY_LAST_USB_VID_PID = stringPreferencesKey("last_usb_vid_pid")
         private val KEY_EQ_PRESET = stringPreferencesKey("eq_preset")
+        private val KEY_SPEED_VOLUME_LEVEL = stringPreferencesKey("speed_volume_level")
+        private val KEY_BT_AUTO_CONNECT = booleanPreferencesKey("bt_auto_connect_enabled")
     }
 }

@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.Manifest
+import android.os.Build
 import android.view.MotionEvent
 import android.view.Surface
 import androidx.activity.compose.BackHandler
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.example.audio.AudioCodecFormat
 import com.example.audio.AudioSinkType
 import com.example.audio.EqPreset
+import com.example.audio.SpeedVolumeLevel
 import com.example.protocol.DriverPosition
 import com.example.protocol.FramingSessionState
 import com.example.protocol.NightModePreference
@@ -89,6 +91,8 @@ fun OpenHeadunitScreen(
     onToggleAudioSink: (AudioSinkType, Boolean) -> Unit,
     onSelectAudioCodec: (AudioCodecFormat) -> Unit,
     onSelectEqPreset: (EqPreset) -> Unit,
+    onSelectSpeedVolumeLevel: (SpeedVolumeLevel) -> Unit,
+    onToggleBtAutoConnect: (Boolean) -> Unit,
     onDismissReverseCamera: () -> Unit,
     onSelectDriverPosition: (DriverPosition) -> Unit,
     onSelectNightMode: (NightModePreference) -> Unit,
@@ -122,6 +126,35 @@ fun OpenHeadunitScreen(
         onToggleGpsSensor(granted)
     }
 
+    var pendingSpeedVolumeLevel by rememberSaveable { mutableStateOf<String?>(null) }
+    val svcLocationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onRefreshPermissions()
+        val pending = pendingSpeedVolumeLevel?.let { name ->
+            SpeedVolumeLevel.entries.firstOrNull { it.name == name }
+        }
+        pendingSpeedVolumeLevel = null
+        if (granted && pending != null) {
+            onSelectSpeedVolumeLevel(pending)
+        } else if (!granted) {
+            onSelectSpeedVolumeLevel(SpeedVolumeLevel.OFF)
+        }
+    }
+
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        onRefreshPermissions()
+        val btGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            result[Manifest.permission.BLUETOOTH_CONNECT] == true ||
+                uiState.bluetoothMonitorState.permissionGranted
+        } else {
+            true
+        }
+        onToggleBtAutoConnect(btGranted)
+    }
+
     val handleMicToggle: (Boolean) -> Unit = { enable ->
         if (enable && !uiState.microphoneTelemetry.permissionGranted) {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -135,6 +168,37 @@ fun OpenHeadunitScreen(
             gpsPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
         } else {
             onToggleGpsSensor(enable)
+        }
+    }
+
+    val handleSpeedVolumeSelect: (SpeedVolumeLevel) -> Unit = { level ->
+        if (level.isEnabled && !uiState.sensorTelemetry.gpsPermissionGranted) {
+            pendingSpeedVolumeLevel = level.name
+            svcLocationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        } else {
+            onSelectSpeedVolumeLevel(level)
+        }
+    }
+
+    val handleBtAutoConnectToggle: (Boolean) -> Unit = { enable ->
+        if (enable) {
+            val perms = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    !uiState.bluetoothMonitorState.permissionGranted
+                ) {
+                    add(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (perms.isNotEmpty() && !uiState.bluetoothMonitorState.permissionGranted) {
+                btPermissionLauncher.launch(perms.toTypedArray())
+            } else {
+                onToggleBtAutoConnect(true)
+            }
+        } else {
+            onToggleBtAutoConnect(false)
         }
     }
 
@@ -249,9 +313,11 @@ fun OpenHeadunitScreen(
                                     videoConfig = uiState.videoConfig,
                                     audioConfig = uiState.audioSinkConfig,
                                     eqPreset = uiState.eqPreset,
+                                    speedVolumeLevel = uiState.speedVolumeLevel,
                                     nightModePreference = uiState.nightModePreference,
                                     microphoneTelemetry = uiState.microphoneTelemetry,
                                     autoStartFraming = uiState.autoStartFraming,
+                                    btAutoConnectEnabled = uiState.btAutoConnectEnabled,
                                     onSelectCategory = { selectedSettingsCategory = it },
                                 )
                             }
@@ -273,6 +339,10 @@ fun OpenHeadunitScreen(
                                     audioConfig = uiState.audioSinkConfig,
                                     eqPreset = uiState.eqPreset,
                                     eqEffectAvailable = uiState.eqEffectAvailable,
+                                    speedVolumeLevel = uiState.speedVolumeLevel,
+                                    speedVolumeGain = uiState.speedVolumeGain,
+                                    btAutoConnectEnabled = uiState.btAutoConnectEnabled,
+                                    bluetoothMonitorState = uiState.bluetoothMonitorState,
                                     driverPosition = uiState.driverPosition,
                                     nightModePreference = uiState.nightModePreference,
                                     microphoneTelemetry = uiState.microphoneTelemetry,
@@ -290,6 +360,8 @@ fun OpenHeadunitScreen(
                                     onToggleSink = onToggleAudioSink,
                                     onSelectCodec = onSelectAudioCodec,
                                     onSelectEqPreset = onSelectEqPreset,
+                                    onSelectSpeedVolumeLevel = handleSpeedVolumeSelect,
+                                    onToggleBtAutoConnect = handleBtAutoConnectToggle,
                                     onSelectDriverPosition = onSelectDriverPosition,
                                     onSelectNightMode = onSelectNightMode,
                                     onToggleMicrophone = handleMicToggle,
@@ -346,6 +418,10 @@ fun OpenHeadunitScreen(
                                     audioConfig = uiState.audioSinkConfig,
                                     eqPreset = uiState.eqPreset,
                                     eqEffectAvailable = uiState.eqEffectAvailable,
+                                    speedVolumeLevel = uiState.speedVolumeLevel,
+                                    speedVolumeGain = uiState.speedVolumeGain,
+                                    btAutoConnectEnabled = uiState.btAutoConnectEnabled,
+                                    bluetoothMonitorState = uiState.bluetoothMonitorState,
                                     driverPosition = uiState.driverPosition,
                                     nightModePreference = uiState.nightModePreference,
                                     microphoneTelemetry = uiState.microphoneTelemetry,
@@ -363,6 +439,8 @@ fun OpenHeadunitScreen(
                                     onToggleSink = onToggleAudioSink,
                                     onSelectCodec = onSelectAudioCodec,
                                     onSelectEqPreset = onSelectEqPreset,
+                                    onSelectSpeedVolumeLevel = handleSpeedVolumeSelect,
+                                    onToggleBtAutoConnect = handleBtAutoConnectToggle,
                                     onSelectDriverPosition = onSelectDriverPosition,
                                     onSelectNightMode = onSelectNightMode,
                                     onToggleMicrophone = handleMicToggle,
@@ -378,9 +456,11 @@ fun OpenHeadunitScreen(
                                     videoConfig = uiState.videoConfig,
                                     audioConfig = uiState.audioSinkConfig,
                                     eqPreset = uiState.eqPreset,
+                                    speedVolumeLevel = uiState.speedVolumeLevel,
                                     nightModePreference = uiState.nightModePreference,
                                     microphoneTelemetry = uiState.microphoneTelemetry,
                                     autoStartFraming = uiState.autoStartFraming,
+                                    btAutoConnectEnabled = uiState.btAutoConnectEnabled,
                                     onSelectCategory = { cat ->
                                         selectedSettingsCategory = cat
                                         compactSettingsDetailOpen = true
@@ -836,6 +916,8 @@ private fun OpenHeadunitLauncherPreview() {
             onToggleAudioSink = { _, _ -> },
             onSelectAudioCodec = {},
             onSelectEqPreset = {},
+            onSelectSpeedVolumeLevel = {},
+            onToggleBtAutoConnect = {},
             onDismissReverseCamera = {},
             onSelectDriverPosition = {},
             onSelectNightMode = {},

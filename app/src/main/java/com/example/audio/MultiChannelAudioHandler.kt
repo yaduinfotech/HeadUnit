@@ -62,6 +62,9 @@ class MultiChannelAudioHandler(
     @Volatile
     private var isDucked: Boolean = false
 
+    @Volatile
+    private var speedVolumeGain: Float = 1.0f
+
     private val players: Map<AudioSinkType, ChannelAudioPlayer> =
         AudioSinkType.entries.associateWith { sinkType ->
             ChannelAudioPlayer(
@@ -95,10 +98,25 @@ class MultiChannelAudioHandler(
     fun setDuckingEnabled(ducked: Boolean) {
         if (isDucked == ducked) return
         isDucked = ducked
-        val gain = if (ducked) DUCK_VOLUME_GAIN else 1.0f
-        players[AudioSinkType.MEDIA]?.setVolumeGain(gain)
-        players[AudioSinkType.NAVIGATION]?.setVolumeGain(gain)
-        onLog(false, "AUDIO", if (ducked) "Audio ducked for reverse camera (25%)" else "Audio volume restored (100%)")
+        applyEffectiveVolumeGain()
+        onLog(false, "AUDIO", if (ducked) "Audio ducked for reverse camera (25%)" else "Audio volume restored")
+    }
+
+    fun setSpeedVolumeGain(gain: Float) {
+        val safe = gain.coerceIn(0f, 1f)
+        if (kotlin.math.abs(speedVolumeGain - safe) < 0.01f) return
+        speedVolumeGain = safe
+        applyEffectiveVolumeGain()
+    }
+
+    private fun applyEffectiveVolumeGain() {
+        val effective = SpeedVolumeController.combineWithDucking(
+            speedGain = speedVolumeGain,
+            isDucked = isDucked,
+            duckGain = DUCK_VOLUME_GAIN,
+        )
+        players[AudioSinkType.MEDIA]?.setVolumeGain(effective)
+        players[AudioSinkType.NAVIGATION]?.setVolumeGain(effective)
     }
 
     fun updateConfig(newConfig: AudioSinkConfig) {
