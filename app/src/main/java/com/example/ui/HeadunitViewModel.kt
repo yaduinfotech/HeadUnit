@@ -47,6 +47,8 @@ import com.example.sensors.SensorEventSerializer
 import com.example.sensors.VehicleSensorProvider
 import com.example.sensors.VehicleSensorTelemetry
 import com.example.transport.ProjectionTransport
+import com.example.trip.TripComputer
+import com.example.trip.TripSnapshot
 import com.example.usb.LogSeverity
 import com.example.usb.UsbAoaConnectionManager
 import com.example.usb.UsbConnectionState
@@ -59,6 +61,7 @@ import com.example.video.VideoDecoderState
 import com.example.video.VideoResolution
 import com.example.video.VideoTelemetry
 import com.example.wifi.DiscoveredHeadunitServer
+import com.example.wifi.LocalSubnetServerScanner
 import com.example.wifi.NsdServerDiscovery
 import com.example.wifi.TcpConnectionState
 import com.example.wifi.TcpHeadunitClient
@@ -117,6 +120,9 @@ data class HeadunitUiState(
     val speedVolumeGain: Float = 1.0f,
     val btAutoConnectEnabled: Boolean = false,
     val bluetoothMonitorState: BluetoothMonitorState = BluetoothMonitorState(),
+    val hudOverlayEnabled: Boolean = false,
+    val hudSpeedUnit: HudSpeedUnit = HudSpeedUnit.KMH,
+    val tripSnapshot: TripSnapshot = TripSnapshot(),
     val isReverseCameraActive: Boolean = false,
     val driverPosition: DriverPosition = DriverPosition.LEFT,
     val nightModePreference: NightModePreference = NightModePreference.AUTO,
@@ -158,12 +164,19 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     private val _speedVolumeLevel = MutableStateFlow(SpeedVolumeLevel.OFF)
     private val _speedVolumeGain = MutableStateFlow(1.0f)
     private val _btAutoConnectEnabled = MutableStateFlow(false)
+    private val _hudOverlayEnabled = MutableStateFlow(false)
+    private val _hudSpeedUnit = MutableStateFlow(HudSpeedUnit.KMH)
+    private val _tripSnapshot = MutableStateFlow(TripSnapshot())
+    private val _isSubnetScanning = MutableStateFlow(false)
+    private val _subnetServers = MutableStateFlow<List<DiscoveredHeadunitServer>>(emptyList())
     private val _driverPosition = MutableStateFlow(DriverPosition.LEFT)
     private val _autoStartFraming = MutableStateFlow(true)
     private val speedVolumeController = SpeedVolumeController()
+    private val tripComputer = TripComputer()
 
     private val tcpClient = TcpHeadunitClient(onLog = sharedLogger)
     private val nsdDiscovery = NsdServerDiscovery(appContext, onLog = sharedLogger)
+    private val subnetScanner = LocalSubnetServerScanner(appContext, onLog = sharedLogger)
     private val tlsKeystoreManager = DeviceTlsKeystoreManager(appContext, onLog = sharedLogger)
 
     private lateinit var framingSession: AapFramingSession
@@ -188,6 +201,22 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     private var usbAutoAttemptedThisCycle = false
     private var fullscreenAutoOpenedForSession = false
     private var wifiSearchTimeoutJob: Job? = null
+    private var subnetScanJob: Job? = null
+    private var tripTickerJob: Job? = null
+
+    private val mergedWifiScanningFlow = combine(
+        nsdDiscovery.isScanning,
+        _isSubnetScanning,
+    ) { nsd, subnet -> nsd || subnet }
+
+    private val mergedWifiServersFlow = combine(
+        nsdDiscovery.servers,
+        _subnetServers,
+    ) { nsdList, subnetList ->
+        (nsdList + subnetList)
+            .distinctBy { it.endpointKey }
+            .sortedBy { it.serviceName }
+    }
 
     private val usbSnapshotFlow = combine(
         usbManager.isUsbHostSupported,
@@ -217,13 +246,22 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         EqAndReverseSlice(eqPreset, eqAvailable, reverseActive)
     }
 
+    private val hudFlow = combine(
+        _hudOverlayEnabled,
+        _hudSpeedUnit,
+        _tripSnapshot,
+    ) { hudEnabled, hudUnit, trip ->
+        Triple(hudEnabled, hudUnit, trip)
+    }
+
     private val svcAndBtFlow = combine(
         _speedVolumeLevel,
         _speedVolumeGain,
         _btAutoConnectEnabled,
         BluetoothMonitorStatus.state,
-    ) { level, gain, btEnabled, btState ->
-        SvcAndBtSlice(level, gain, btEnabled, btState)
+        hudFlow,
+    ) { level, gain, btEnabled, btState, (hudEnabled, hudUnit, trip) ->
+        SvcAndBtSlice(level, gain, btEnabled, btState, hudEnabled, hudUnit, trip)
     }
 
     private val extraSettingsFlow = combine(
@@ -244,6 +282,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
             speedVolumeGain = svcAndBt.speedVolumeGain,
             btAutoConnectEnabled = svcAndBt.btAutoConnectEnabled,
             bluetoothMonitorState = svcAndBt.bluetoothMonitorState,
+            hudOverlayEnabled = svcAndBt.hudOverlayEnabled,
+            hudSpeedUnit = svcAndBt.hudSpeedUnit,
+            tripSnapshot = svcAndBt.tripSnapshot,
         )
     }
 
@@ -296,8 +337,8 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         )
 
         val liveProtocolFlow = combine(
-            nsdDiscovery.isScanning,
-            nsdDiscovery.servers,
+            mergedWifiScanningFlow,
+            mergedWifiServersFlow,
             tlsKeystoreManager.certificateInfo,
             _isGeneratingCert,
             framingSession.sessionState,
@@ -337,6 +378,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 speedVolumeGain = extra.speedVolumeGain,
                 btAutoConnectEnabled = extra.btAutoConnectEnabled,
                 bluetoothMonitorState = extra.bluetoothMonitorState,
+                hudOverlayEnabled = extra.hudOverlayEnabled,
+                hudSpeedUnit = extra.hudSpeedUnit,
+                tripSnapshot = extra.tripSnapshot,
             )
         }
 
@@ -381,6 +425,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 speedVolumeGain = media.speedVolumeGain,
                 btAutoConnectEnabled = media.btAutoConnectEnabled,
                 bluetoothMonitorState = media.bluetoothMonitorState,
+                hudOverlayEnabled = media.hudOverlayEnabled,
+                hudSpeedUnit = media.hudSpeedUnit,
+                tripSnapshot = media.tripSnapshot,
                 isReverseCameraActive = media.isReverseCameraActive,
                 driverPosition = media.driverPosition,
                 nightModePreference = media.sensorTelemetry.nightModePreference,
@@ -429,6 +476,18 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 audioHandler.setSpeedVolumeGain(gain)
             }
         }
+        // Feed live GPS coordinates into the active per-session TripComputer
+        viewModelScope.launch {
+            sensorProvider.telemetry.collect { telemetry ->
+                if (telemetry.hasGpsFix && telemetry.latitudeDeg != null && telemetry.longitudeDeg != null) {
+                    _tripSnapshot.value = tripComputer.recordLocation(
+                        latitudeDeg = telemetry.latitudeDeg,
+                        longitudeDeg = telemetry.longitudeDeg,
+                        accuracyMeters = telemetry.accuracyMeters,
+                    )
+                }
+            }
+        }
         // Report active/connecting projection state so BT HFP won't interrupt an active session
         viewModelScope.launch {
             combine(
@@ -457,9 +516,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 }
         }
 
-        // Auto-connect discovered Wi-Fi Head Unit Server once per discovery cycle
+        // Auto-connect discovered Wi-Fi Head Unit Server once per discovery cycle (mDNS or TCP 5277 scan)
         viewModelScope.launch {
-            nsdDiscovery.servers.collect { servers ->
+            mergedWifiServersFlow.collect { servers ->
                 if (
                     _activeTab.value == CockpitTab.WIFI &&
                     !wifiAutoAttemptedThisCycle &&
@@ -552,6 +611,7 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                             fullscreenAutoOpenedForSession = true
                             _activeTab.value = CockpitTab.PROJECTION
                             _isFullscreenProjection.value = true
+                            startTripSession()
                         }
                     }
 
@@ -560,6 +620,7 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                     is FramingSessionState.Error,
                     -> {
                         fullscreenAutoOpenedForSession = false
+                        stopTripSession()
                         micHandler.stopCapture()
                         sensorProvider.clearSubscriptions()
                         activeAudioSessions.clear()
@@ -788,6 +849,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
             audioHandler.setSpeedVolumeGain(1.0f)
         }
         sensorProvider.setSpeedVolumeActive(saved.speedVolumeLevel.isEnabled)
+        _hudOverlayEnabled.value = saved.hudOverlayEnabled
+        _hudSpeedUnit.value = saved.hudSpeedUnit
+        sensorProvider.setHudOverlayActive(saved.hudOverlayEnabled)
         sensorProvider.setNightModePreference(saved.nightModePreference)
         sensorProvider.setGpsSensorEnabled(saved.gpsSensorEnabled)
         micHandler.setEnabled(saved.microphoneEnabled)
@@ -915,6 +979,7 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     fun startWifiAutoSearch() {
         wifiAutoAttemptedThisCycle = false
         _wifiSearchError.value = null
+        _subnetServers.value = emptyList()
         stopWifiDiscoveryInternal()
         if (
             tcpClient.connectionState.value is TcpConnectionState.Connected ||
@@ -922,11 +987,28 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         ) {
             return
         }
+        // 1. Start mDNS discovery best-effort (do NOT abort if NsdManager is unavailable on ROM)
         nsdDiscovery.startDiscovery()
-        if (!nsdDiscovery.isScanning.value) {
-            _wifiSearchError.value = "Wi-Fi discovery is unavailable. Turn on Wi-Fi and retry."
-            return
+
+        // 2. Run prioritized TCP port 5277 gateway + /24 subnet scan in parallel for standard HU servers
+        _isSubnetScanning.value = true
+        subnetScanJob = viewModelScope.launch {
+            try {
+                subnetScanner.scanForServers(
+                    lastSavedHost = _lastWifiHost.value,
+                    port = _lastWifiPort.value,
+                    onServerFound = { server ->
+                        _subnetServers.update { current ->
+                            (current.filterNot { it.endpointKey == server.endpointKey } + server)
+                                .sortedBy { it.serviceName }
+                        }
+                    },
+                )
+            } finally {
+                _isSubnetScanning.value = false
+            }
         }
+
         wifiSearchTimeoutJob = viewModelScope.launch {
             delay(WIFI_SEARCH_TIMEOUT_MS)
             if (
@@ -935,9 +1017,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 tcpClient.connectionState.value !is TcpConnectionState.Connected &&
                 tcpClient.connectionState.value !is TcpConnectionState.Connecting
             ) {
-                nsdDiscovery.stopDiscovery()
-                _wifiSearchError.value = "No Android Auto server found on local Wi-Fi."
-                sharedLogger(true, "WIFI", "Auto-discovery timed out with no servers found")
+                stopWifiDiscoveryInternal()
+                _wifiSearchError.value = "No Head Unit Server found on local Wi-Fi (port ${_lastWifiPort.value})."
+                sharedLogger(true, "WIFI", "Auto-discovery timed out (mDNS + TCP ${_lastWifiPort.value})")
             }
         }
     }
@@ -1002,7 +1084,27 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
     private fun stopWifiDiscoveryInternal() {
         wifiSearchTimeoutJob?.cancel()
         wifiSearchTimeoutJob = null
+        subnetScanJob?.cancel()
+        subnetScanJob = null
+        _isSubnetScanning.value = false
         nsdDiscovery.stopDiscovery()
+    }
+
+    private fun startTripSession() {
+        tripTickerJob?.cancel()
+        _tripSnapshot.value = tripComputer.startNewSession()
+        tripTickerJob = viewModelScope.launch {
+            while (true) {
+                delay(1_000L)
+                _tripSnapshot.value = tripComputer.tick()
+            }
+        }
+    }
+
+    private fun stopTripSession() {
+        tripTickerJob?.cancel()
+        tripTickerJob = null
+        _tripSnapshot.value = tripComputer.stopSession()
     }
 
     fun regenerateTlsCertificate() {
@@ -1154,6 +1256,26 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
             viewModelScope.launch { settingsRepository.setBtAutoConnectEnabled(false) }
             sharedLogger(false, "BT", "Bluetooth HFP auto-connect monitor stopped")
         }
+    }
+
+    fun setHudOverlayEnabled(enabled: Boolean) {
+        _hudOverlayEnabled.value = enabled
+        sensorProvider.setHudOverlayActive(enabled)
+        viewModelScope.launch { settingsRepository.setHudOverlayEnabled(enabled) }
+        sharedLogger(false, "HUD", "Floating HUD overlay ${if (enabled) "enabled" else "hidden"}")
+    }
+
+    fun toggleHudOverlay() {
+        setHudOverlayEnabled(!_hudOverlayEnabled.value)
+    }
+
+    fun setHudSpeedUnit(unit: HudSpeedUnit) {
+        _hudSpeedUnit.value = unit
+        viewModelScope.launch { settingsRepository.setHudSpeedUnit(unit) }
+    }
+
+    fun toggleHudSpeedUnit() {
+        setHudSpeedUnit(_hudSpeedUnit.value.next())
     }
 
     fun setReverseCameraActive(active: Boolean) {
@@ -1346,6 +1468,8 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         wifiSearchTimeoutJob?.cancel()
+        subnetScanJob?.cancel()
+        tripTickerJob?.cancel()
         micHandler.close()
         sensorProvider.close()
         audioHandler.close()
@@ -1384,6 +1508,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         val speedVolumeGain: Float,
         val btAutoConnectEnabled: Boolean,
         val bluetoothMonitorState: BluetoothMonitorState,
+        val hudOverlayEnabled: Boolean,
+        val hudSpeedUnit: HudSpeedUnit,
+        val tripSnapshot: TripSnapshot,
     )
 
     private data class ExtraSettingsSlice(
@@ -1397,6 +1524,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         val speedVolumeGain: Float,
         val btAutoConnectEnabled: Boolean,
         val bluetoothMonitorState: BluetoothMonitorState,
+        val hudOverlayEnabled: Boolean,
+        val hudSpeedUnit: HudSpeedUnit,
+        val tripSnapshot: TripSnapshot,
     )
 
     private data class ProtocolSlice(
@@ -1430,6 +1560,9 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
         val speedVolumeGain: Float,
         val btAutoConnectEnabled: Boolean,
         val bluetoothMonitorState: BluetoothMonitorState,
+        val hudOverlayEnabled: Boolean,
+        val hudSpeedUnit: HudSpeedUnit,
+        val tripSnapshot: TripSnapshot,
     )
 
     companion object {

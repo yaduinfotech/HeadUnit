@@ -6,9 +6,13 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
@@ -61,7 +66,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.input.TouchTelemetry
+import com.example.sensors.VehicleSensorTelemetry
+import com.example.trip.TripSnapshot
 import com.example.ui.CockpitTab
+import com.example.ui.HudSpeedUnit
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonHigh
 import com.example.ui.theme.CarbonSurface
@@ -92,6 +100,12 @@ fun ProjectionSurfacePanel(
     onSurfaceReady: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     onTouchEvent: (MotionEvent, Int, Int) -> Boolean,
+    sensorTelemetry: VehicleSensorTelemetry = VehicleSensorTelemetry(),
+    tripSnapshot: TripSnapshot = TripSnapshot(),
+    hudOverlayEnabled: Boolean = false,
+    hudSpeedUnit: HudSpeedUnit = HudSpeedUnit.KMH,
+    onToggleHudOverlay: () -> Unit = {},
+    onToggleHudSpeedUnit: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -269,22 +283,67 @@ fun ProjectionSurfacePanel(
                 )
             }
 
-            // Top-right fullscreen toggle (48dp touch target)
-            IconButton(
-                onClick = onToggleFullscreen,
+            // Transparent, draggable floating speed & compass HUD overlay
+            AnimatedVisibility(
+                visible = hudOverlayEnabled,
+                enter = fadeIn(animationSpec = tween(180)),
+                exit = fadeOut(animationSpec = tween(150)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                HudFloatingOverlay(
+                    sensorTelemetry = sensorTelemetry,
+                    tripSnapshot = tripSnapshot,
+                    speedUnit = hudSpeedUnit,
+                    onToggleSpeedUnit = onToggleHudSpeedUnit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Top-right HUD + fullscreen controls (48dp touch targets each)
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .background(OledBlack.copy(alpha = 0.78f), RoundedCornerShape(10.dp))
-                    .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
-                    .testTag("projection_fullscreen_button"),
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = if (isFullscreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
-                    contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
-                    tint = SignalAmber,
-                    modifier = Modifier.size(20.dp),
-                )
+                IconButton(
+                    onClick = onToggleHudOverlay,
+                    modifier = Modifier
+                        .background(
+                            if (hudOverlayEnabled) Color(0xFF0A2430).copy(alpha = 0.88f)
+                            else OledBlack.copy(alpha = 0.78f),
+                            RoundedCornerShape(10.dp),
+                        )
+                        .border(
+                            1.dp,
+                            if (hudOverlayEnabled) Color(0xFF64E6FF) else HairlineBorder,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .testTag("projection_hud_toggle"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = if (hudOverlayEnabled) "Hide HUD overlay" else "Show HUD overlay",
+                        tint = if (hudOverlayEnabled) Color(0xFF64E6FF) else InkSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleFullscreen,
+                    modifier = Modifier
+                        .background(OledBlack.copy(alpha = 0.78f), RoundedCornerShape(10.dp))
+                        .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
+                        .testTag("projection_fullscreen_button"),
+                ) {
+                    Icon(
+                        imageVector = if (isFullscreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                        contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
+                        tint = SignalAmber,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }

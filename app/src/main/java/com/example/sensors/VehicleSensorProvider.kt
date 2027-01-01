@@ -49,6 +49,7 @@ data class VehicleSensorTelemetry(
     val latitudeDeg: Double? = null,
     val longitudeDeg: Double? = null,
     val bearingDeg: Float? = null,
+    val accuracyMeters: Float? = null,
     val drivingStatusRestricted: Boolean = false,
     val batteryPercent: Int? = null,
     val isCharging: Boolean = false,
@@ -94,6 +95,9 @@ class VehicleSensorProvider(
 
     @Volatile
     private var speedVolumeActive: Boolean = false
+
+    @Volatile
+    private var hudOverlayActive: Boolean = false
 
     private var lightListenerRegistered = false
     private var locationListenerRegistered = false
@@ -226,6 +230,13 @@ class VehicleSensorProvider(
         updateLocationRegistration()
     }
 
+    fun setHudOverlayActive(active: Boolean) {
+        if (hudOverlayActive == active) return
+        hudOverlayActive = active
+        _telemetry.update { it.copy(gpsPermissionGranted = hasLocationPermission()) }
+        updateLocationRegistration()
+    }
+
     fun handleSensorStartRequest(sensorType: Int): Boolean {
         val supported = when (sensorType) {
             AapSensorType.SENSOR_DRIVING_STATUS,
@@ -262,7 +273,7 @@ class VehicleSensorProvider(
     @SuppressLint("MissingPermission")
     private fun updateLocationRegistration() {
         val lm = locationManager ?: return
-        val shouldListen = (gpsEnabled || speedVolumeActive) && hasLocationPermission()
+        val shouldListen = (gpsEnabled || speedVolumeActive || hudOverlayActive) && hasLocationPermission()
         if (shouldListen && !locationListenerRegistered) {
             runCatching {
                 val provider = when {
@@ -297,6 +308,7 @@ class VehicleSensorProvider(
                     latitudeDeg = null,
                     longitudeDeg = null,
                     bearingDeg = null,
+                    accuracyMeters = null,
                     drivingStatusRestricted = false,
                 )
             }
@@ -314,6 +326,7 @@ class VehicleSensorProvider(
                 latitudeDeg = location.latitude,
                 longitudeDeg = location.longitude,
                 bearingDeg = if (location.hasBearing()) location.bearing else null,
+                accuracyMeters = if (location.hasAccuracy()) location.accuracy else null,
                 drivingStatusRestricted = restricted,
             )
         }

@@ -71,6 +71,7 @@ import com.example.protocol.NightModePreference
 import com.example.protocol.tls.TlsCertificateInfo
 import com.example.sensors.VehicleSensorTelemetry
 import com.example.ui.ConnectionMode
+import com.example.ui.HudSpeedUnit
 import com.example.ui.theme.LocalDashboardColors
 import com.example.ui.theme.TileBlueBottom
 import com.example.ui.theme.TileBlueTop
@@ -109,6 +110,7 @@ fun SettingsCategoryListPanel(
     selectedCategory: SettingsCategory?,
     connectionMode: ConnectionMode,
     videoConfig: VideoDecoderConfig,
+    hudOverlayEnabled: Boolean,
     audioConfig: AudioSinkConfig,
     eqPreset: EqPreset,
     speedVolumeLevel: SpeedVolumeLevel,
@@ -186,7 +188,7 @@ fun SettingsCategoryListPanel(
 
             SettingsCategory.entries.forEachIndexed { index, category ->
                 val summary = when (category) {
-                    SettingsCategory.DISPLAY -> "${videoConfig.resolution.shortLabel} • ${videoConfig.targetFps} fps"
+                    SettingsCategory.DISPLAY -> "${videoConfig.resolution.shortLabel} • ${videoConfig.targetFps} fps${if (hudOverlayEnabled) " • HUD" else ""}"
                     SettingsCategory.AUDIO -> activeAudioSummary
                     SettingsCategory.VOICE_SENSORS -> "$micSummary • ${nightModePreference.shortLabel}"
                     SettingsCategory.CONNECTION -> "${if (connectionMode == ConnectionMode.USB_AOA) "USB" else "Wi-Fi"}${if (autoStartFraming) " • Auto" else ""}${if (btAutoConnectEnabled) " • BT" else ""}"
@@ -276,6 +278,8 @@ fun SettingsCategoryDetailPanel(
     onBackClick: () -> Unit,
     connectionMode: ConnectionMode,
     videoConfig: VideoDecoderConfig,
+    hudOverlayEnabled: Boolean,
+    hudSpeedUnit: HudSpeedUnit,
     aoaAudioModeEnabled: Boolean,
     audioConfig: AudioSinkConfig,
     eqPreset: EqPreset,
@@ -297,6 +301,8 @@ fun SettingsCategoryDetailPanel(
     onSelectFps: (Int) -> Unit,
     onStepDpi: (Int) -> Unit,
     onToggleHardwareDecoder: (Boolean) -> Unit,
+    onToggleHudOverlay: (Boolean) -> Unit,
+    onSelectHudSpeedUnit: (HudSpeedUnit) -> Unit,
     onToggleAoaAudioMode: (Boolean) -> Unit,
     onToggleSink: (AudioSinkType, Boolean) -> Unit,
     onSelectCodec: (AudioCodecFormat) -> Unit,
@@ -433,6 +439,33 @@ fun SettingsCategoryDetailPanel(
                         onCheckedChange = onToggleHardwareDecoder,
                         tag = "toggle_hw_decoder",
                     )
+                    HorizontalDivider(color = cs.outline, thickness = 1.dp)
+
+                    CarToggleRow(
+                        title = "Floating HUD overlay",
+                        subtitle = when {
+                            !hudOverlayEnabled -> "Speed & compass over projection"
+                            !sensorTelemetry.gpsPermissionGranted -> "Allow location for live speed"
+                            else -> "Drag anywhere over projection"
+                        },
+                        checked = hudOverlayEnabled,
+                        onCheckedChange = onToggleHudOverlay,
+                        tag = "settings_toggle_hud",
+                    )
+
+                    if (hudOverlayEnabled) {
+                        HorizontalDivider(color = cs.outline, thickness = 1.dp)
+                        CarPillRow(label = "HUD speed unit") {
+                            HudSpeedUnit.entries.forEach { unit ->
+                                CoolwalkPillOption(
+                                    label = unit.label,
+                                    selected = hudSpeedUnit == unit,
+                                    onClick = { onSelectHudSpeedUnit(unit) },
+                                    tag = "settings_hud_unit_${unit.name.lowercase()}",
+                                )
+                            }
+                        }
+                    }
                 }
 
                 SettingsCategory.AUDIO -> {

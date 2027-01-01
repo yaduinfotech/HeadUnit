@@ -15,6 +15,7 @@ import com.example.audio.SpeedVolumeLevel
 import com.example.protocol.DriverPosition
 import com.example.protocol.NightModePreference
 import com.example.ui.ConnectionMode
+import com.example.ui.HudSpeedUnit
 import com.example.video.VideoDecoderConfig
 import com.example.video.VideoResolution
 import com.example.wifi.TcpHeadunitClient
@@ -44,6 +45,8 @@ data class HeadunitSettings(
     val eqPreset: EqPreset = EqPreset.FLAT,
     val speedVolumeLevel: SpeedVolumeLevel = SpeedVolumeLevel.OFF,
     val btAutoConnectEnabled: Boolean = false,
+    val hudOverlayEnabled: Boolean = false,
+    val hudSpeedUnit: HudSpeedUnit = HudSpeedUnit.KMH,
 )
 
 /**
@@ -85,6 +88,10 @@ class HeadunitSettingsRepository(context: Context) {
         val speedVolumeLevel = SpeedVolumeLevel.entries.firstOrNull { it.name == speedVolName }
             ?: SpeedVolumeLevel.OFF
 
+        val hudUnitName = prefs[KEY_HUD_SPEED_UNIT]
+        val hudSpeedUnit = HudSpeedUnit.entries.firstOrNull { it.name == hudUnitName }
+            ?: HudSpeedUnit.KMH
+
         HeadunitSettings(
             connectionMode = mode,
             wifiHost = prefs[KEY_WIFI_HOST].orEmpty(),
@@ -110,6 +117,8 @@ class HeadunitSettingsRepository(context: Context) {
             eqPreset = eqPreset,
             speedVolumeLevel = speedVolumeLevel,
             btAutoConnectEnabled = prefs[KEY_BT_AUTO_CONNECT] ?: false,
+            hudOverlayEnabled = prefs[KEY_HUD_OVERLAY_ENABLED] ?: false,
+            hudSpeedUnit = hudSpeedUnit,
         )
     }
 
@@ -192,6 +201,14 @@ class HeadunitSettingsRepository(context: Context) {
         dataStore.edit { it[KEY_BT_AUTO_CONNECT] = enabled }
     }
 
+    suspend fun setHudOverlayEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_HUD_OVERLAY_ENABLED] = enabled }
+    }
+
+    suspend fun setHudSpeedUnit(unit: HudSpeedUnit) {
+        dataStore.edit { it[KEY_HUD_SPEED_UNIT] = unit.name }
+    }
+
     suspend fun resetToDefaults() {
         dataStore.edit { it.clear() }
     }
@@ -218,5 +235,7 @@ class HeadunitSettingsRepository(context: Context) {
         private val KEY_EQ_PRESET = stringPreferencesKey("eq_preset")
         private val KEY_SPEED_VOLUME_LEVEL = stringPreferencesKey("speed_volume_level")
         private val KEY_BT_AUTO_CONNECT = booleanPreferencesKey("bt_auto_connect_enabled")
+        private val KEY_HUD_OVERLAY_ENABLED = booleanPreferencesKey("hud_overlay_enabled")
+        private val KEY_HUD_SPEED_UNIT = stringPreferencesKey("hud_speed_unit")
     }
 }

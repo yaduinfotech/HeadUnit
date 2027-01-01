@@ -88,6 +88,10 @@ fun OpenHeadunitScreen(
     onSelectFps: (Int) -> Unit,
     onStepDpi: (Int) -> Unit,
     onToggleHardwareDecoder: (Boolean) -> Unit,
+    onSetHudOverlayEnabled: (Boolean) -> Unit,
+    onToggleHudOverlay: () -> Unit,
+    onSelectHudSpeedUnit: (HudSpeedUnit) -> Unit,
+    onToggleHudSpeedUnit: () -> Unit,
     onToggleAudioSink: (AudioSinkType, Boolean) -> Unit,
     onSelectAudioCodec: (AudioCodecFormat) -> Unit,
     onSelectEqPreset: (EqPreset) -> Unit,
@@ -153,6 +157,24 @@ fun OpenHeadunitScreen(
             true
         }
         onToggleBtAutoConnect(btGranted)
+    }
+
+    val hudLocationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        onRefreshPermissions()
+    }
+
+    val handleHudSetEnabled: (Boolean) -> Unit = { enable ->
+        onSetHudOverlayEnabled(enable)
+        if (enable && !uiState.sensorTelemetry.gpsPermissionGranted) {
+            hudLocationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+    }
+
+    val handleHudToggle: () -> Unit = {
+        val next = !uiState.hudOverlayEnabled
+        handleHudSetEnabled(next)
     }
 
     val handleMicToggle: (Boolean) -> Unit = { enable ->
@@ -260,6 +282,12 @@ fun OpenHeadunitScreen(
                     onSurfaceReady = onSurfaceReady,
                     onSurfaceDestroyed = onSurfaceDestroyed,
                     onTouchEvent = onProjectionTouch,
+                    sensorTelemetry = uiState.sensorTelemetry,
+                    tripSnapshot = uiState.tripSnapshot,
+                    hudOverlayEnabled = uiState.hudOverlayEnabled,
+                    hudSpeedUnit = uiState.hudSpeedUnit,
+                    onToggleHudOverlay = handleHudToggle,
+                    onToggleHudSpeedUnit = onToggleHudSpeedUnit,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -311,6 +339,7 @@ fun OpenHeadunitScreen(
                                     selectedCategory = selectedSettingsCategory,
                                     connectionMode = uiState.connectionMode,
                                     videoConfig = uiState.videoConfig,
+                                    hudOverlayEnabled = uiState.hudOverlayEnabled,
                                     audioConfig = uiState.audioSinkConfig,
                                     eqPreset = uiState.eqPreset,
                                     speedVolumeLevel = uiState.speedVolumeLevel,
@@ -335,6 +364,8 @@ fun OpenHeadunitScreen(
                                     onBackClick = {},
                                     connectionMode = uiState.connectionMode,
                                     videoConfig = uiState.videoConfig,
+                                    hudOverlayEnabled = uiState.hudOverlayEnabled,
+                                    hudSpeedUnit = uiState.hudSpeedUnit,
                                     aoaAudioModeEnabled = uiState.requestAudioModeEnabled,
                                     audioConfig = uiState.audioSinkConfig,
                                     eqPreset = uiState.eqPreset,
@@ -356,6 +387,8 @@ fun OpenHeadunitScreen(
                                     onSelectFps = onSelectFps,
                                     onStepDpi = onStepDpi,
                                     onToggleHardwareDecoder = onToggleHardwareDecoder,
+                                    onToggleHudOverlay = handleHudSetEnabled,
+                                    onSelectHudSpeedUnit = onSelectHudSpeedUnit,
                                     onToggleAoaAudioMode = onToggleAudioMode,
                                     onToggleSink = onToggleAudioSink,
                                     onSelectCodec = onSelectAudioCodec,
@@ -393,6 +426,8 @@ fun OpenHeadunitScreen(
                                 onSurfaceReady = onSurfaceReady,
                                 onSurfaceDestroyed = onSurfaceDestroyed,
                                 onProjectionTouch = onProjectionTouch,
+                                onToggleHudOverlay = handleHudToggle,
+                                onToggleHudSpeedUnit = onToggleHudSpeedUnit,
                             )
                         }
                     }
@@ -414,6 +449,8 @@ fun OpenHeadunitScreen(
                                     onBackClick = { compactSettingsDetailOpen = false },
                                     connectionMode = uiState.connectionMode,
                                     videoConfig = uiState.videoConfig,
+                                    hudOverlayEnabled = uiState.hudOverlayEnabled,
+                                    hudSpeedUnit = uiState.hudSpeedUnit,
                                     aoaAudioModeEnabled = uiState.requestAudioModeEnabled,
                                     audioConfig = uiState.audioSinkConfig,
                                     eqPreset = uiState.eqPreset,
@@ -435,6 +472,8 @@ fun OpenHeadunitScreen(
                                     onSelectFps = onSelectFps,
                                     onStepDpi = onStepDpi,
                                     onToggleHardwareDecoder = onToggleHardwareDecoder,
+                                    onToggleHudOverlay = handleHudSetEnabled,
+                                    onSelectHudSpeedUnit = onSelectHudSpeedUnit,
                                     onToggleAoaAudioMode = onToggleAudioMode,
                                     onToggleSink = onToggleAudioSink,
                                     onSelectCodec = onSelectAudioCodec,
@@ -454,6 +493,7 @@ fun OpenHeadunitScreen(
                                     selectedCategory = null,
                                     connectionMode = uiState.connectionMode,
                                     videoConfig = uiState.videoConfig,
+                                    hudOverlayEnabled = uiState.hudOverlayEnabled,
                                     audioConfig = uiState.audioSinkConfig,
                                     eqPreset = uiState.eqPreset,
                                     speedVolumeLevel = uiState.speedVolumeLevel,
@@ -489,6 +529,8 @@ fun OpenHeadunitScreen(
                                 onSurfaceReady = onSurfaceReady,
                                 onSurfaceDestroyed = onSurfaceDestroyed,
                                 onProjectionTouch = onProjectionTouch,
+                                onToggleHudOverlay = handleHudToggle,
+                                onToggleHudSpeedUnit = onToggleHudSpeedUnit,
                             )
                         }
                     }
@@ -533,6 +575,8 @@ private fun SimpleTabContent(
     onSurfaceReady: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     onProjectionTouch: (MotionEvent, Int, Int) -> Boolean,
+    onToggleHudOverlay: () -> Unit,
+    onToggleHudSpeedUnit: () -> Unit,
 ) {
     when (uiState.activeTab) {
         CockpitTab.WIFI -> {
@@ -632,6 +676,12 @@ private fun SimpleTabContent(
                         onSurfaceReady = onSurfaceReady,
                         onSurfaceDestroyed = onSurfaceDestroyed,
                         onTouchEvent = onProjectionTouch,
+                        sensorTelemetry = uiState.sensorTelemetry,
+                        tripSnapshot = uiState.tripSnapshot,
+                        hudOverlayEnabled = uiState.hudOverlayEnabled,
+                        hudSpeedUnit = uiState.hudSpeedUnit,
+                        onToggleHudOverlay = onToggleHudOverlay,
+                        onToggleHudSpeedUnit = onToggleHudSpeedUnit,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -913,6 +963,10 @@ private fun OpenHeadunitLauncherPreview() {
             onSelectFps = {},
             onStepDpi = {},
             onToggleHardwareDecoder = {},
+            onSetHudOverlayEnabled = {},
+            onToggleHudOverlay = {},
+            onSelectHudSpeedUnit = {},
+            onToggleHudSpeedUnit = {},
             onToggleAudioSink = { _, _ -> },
             onSelectAudioCodec = {},
             onSelectEqPreset = {},
