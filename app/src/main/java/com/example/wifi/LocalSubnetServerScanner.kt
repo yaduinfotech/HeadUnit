@@ -111,8 +111,8 @@ class LocalSubnetServerScanner(
                                 )
                                 onLog(false, "SCAN", "Found Head Unit Server at $host:$port")
                                 if (onConnectedSocket != null) {
-                                    onServerFound(server)
                                     onConnectedSocket(server, connected)
+                                    onServerFound(server)
                                 } else {
                                     runCatching { connected.close() }
                                     onServerFound(server)

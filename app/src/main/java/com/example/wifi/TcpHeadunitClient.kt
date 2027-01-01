@@ -20,6 +20,7 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface TcpConnectionState {
     data object Idle : TcpConnectionState
@@ -73,6 +74,7 @@ class TcpHeadunitClient(
     private var outputStream: OutputStream? = null
 
     private var connectJob: Job? = null
+    private val lifecycleGeneration = AtomicLong(0L)
 
     override val transportName: String = "WIFI-TCP"
 
@@ -98,8 +100,10 @@ class TcpHeadunitClient(
         }
 
         connectJob?.cancel()
+        val generation = lifecycleGeneration.incrementAndGet()
         connectJob = scope.launch {
             lifecycleMutex.withLock {
+                if (lifecycleGeneration.get() != generation) return@withLock
                 closeSocketLocked()
                 _connectionState.value = TcpConnectionState.Connecting(trimmedHost, port)
                 onLog(false, "TCP", "Opening socket to $trimmedHost:$port (timeout ${connectTimeoutMs}ms)")
@@ -152,14 +156,19 @@ class TcpHeadunitClient(
         connectedSocket: Socket,
     ) {
         connectJob?.cancel()
+        val generation = lifecycleGeneration.incrementAndGet()
         connectJob = scope.launch {
             lifecycleMutex.withLock {
+                if (lifecycleGeneration.get() != generation) {
+                    runCatching { connectedSocket.close() }
+                    return@withLock
+                }
                 closeSocketLocked()
                 try {
-                    connectedSocket.tcpNoDelay = true
-                    connectedSocket.keepAlive = true
-                    connectedSocket.receiveBufferSize = socketBufferBytes
-                    connectedSocket.sendBufferSize = socketBufferBytes
+                    runCatching { connectedSocket.tcpNoDelay = true }
+                    runCatching { connectedSocket.keepAlive = true }
+                    runCatching { connectedSocket.receiveBufferSize = socketBufferBytes }
+                    runCatching { connectedSocket.sendBufferSize = socketBufferBytes }
                     connectedSocket.soTimeout = ProjectionTransport.DEFAULT_TRANSFER_TIMEOUT_MS
 
                     val inStream = connectedSocket.getInputStream()
@@ -174,7 +183,7 @@ class TcpHeadunitClient(
                         host = host,
                         port = port,
                         localAddress = localAddr,
-                        tcpNoDelay = connectedSocket.tcpNoDelay,
+                        tcpNoDelay = runCatching { connectedSocket.tcpNoDelay }.getOrDefault(false),
                     )
                     onLog(false, "TCP", "Attached live socket to $host:$port from $localAddr")
                 } catch (e: IOException) {
@@ -189,8 +198,10 @@ class TcpHeadunitClient(
 
     fun disconnect() {
         connectJob?.cancel()
+        val generation = lifecycleGeneration.incrementAndGet()
         scope.launch {
             lifecycleMutex.withLock {
+                if (lifecycleGeneration.get() != generation) return@withLock
                 val wasOpen = socket != null
                 closeSocketLocked()
                 _connectionState.value = TcpConnectionState.Idle

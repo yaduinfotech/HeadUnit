@@ -572,18 +572,21 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
                 }
         }
 
-        // Auto-connect discovered Wi-Fi Head Unit Server once per discovery cycle (mDNS or TCP 5277 scan)
+        // Auto-connect discovered mDNS Wi-Fi servers once per discovery cycle.
+        // Direct TCP port 5277 probe hits hand off their already-open socket via onConnectedSocket
+        // so we never close and re-dial port 5277.
         viewModelScope.launch {
             mergedWifiServersFlow.collect { servers ->
+                val mdnsServers = servers.filterNot { it.serviceType == "_tcp-probe." }
                 if (
                     _activeTab.value == CockpitTab.WIFI &&
                     !wifiAutoAttemptedThisCycle &&
-                    servers.isNotEmpty() &&
+                    mdnsServers.isNotEmpty() &&
                     tcpClient.connectionState.value !is TcpConnectionState.Connected &&
                     tcpClient.connectionState.value !is TcpConnectionState.Connecting
                 ) {
                     val target = AutoConnectSelector.pickWifiServer(
-                        servers = servers,
+                        servers = mdnsServers,
                         lastHost = _lastWifiHost.value,
                         lastPort = _lastWifiPort.value,
                     ) ?: return@collect
@@ -1178,7 +1181,16 @@ class HeadunitViewModel(application: Application) : AndroidViewModel(application
 
     fun retryProjection() {
         val hasTransport = usbManager.isOpen || tcpClient.isOpen
+        val framingError = (framingSession.sessionState.value as? FramingSessionState.Error)?.message.orEmpty()
+        val isWifiVersionFailure = tcpClient.isOpen &&
+            (framingError.contains("version", ignoreCase = true) ||
+                framingError.contains("Unexpected response", ignoreCase = true))
         when {
+            isWifiVersionFailure -> {
+                framingSession.stopSession(sendByeBye = false)
+                _activeTab.value = CockpitTab.WIFI
+                retryWifiConnection()
+            }
             !hasTransport && tcpClient.connectionState.value is TcpConnectionState.Error -> {
                 _activeTab.value = CockpitTab.WIFI
                 retryWifiConnection()

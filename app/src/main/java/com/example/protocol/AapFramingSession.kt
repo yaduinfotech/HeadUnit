@@ -82,6 +82,11 @@ class AapFramingSession(
     @Volatile
     private var attemptedVersionFallback: Boolean = false
 
+    @Volatile
+    private var versionRxBytes: Long = 0L
+
+    private val versionRxSample = ByteArrayOutputStream(16)
+
     private var readerJob: Job? = null
     private var pendingReadBuffer = ByteArray(0)
 
@@ -99,6 +104,8 @@ class AapFramingSession(
         _openChannels.value = setOf(AapChannelId.CONTROL)
         negotiatedVersion = null
         attemptedVersionFallback = false
+        versionRxBytes = 0L
+        versionRxSample.reset()
 
         readerJob = scope.launch {
             runSessionLoop(activeTransport)
@@ -515,6 +522,14 @@ class AapFramingSession(
         val baseHeaderBytes = readExactly(activeTransport, AapFrameHeader.BASE_HEADER_SIZE_BYTES)
             ?: return null
         val baseHeader = AapFrameCodec.decodeBaseHeader(baseHeaderBytes)
+        if (_sessionState.value is FramingSessionState.NegotiatingVersion &&
+            (baseHeader.channelId != AapChannelId.CONTROL || baseHeader.payloadLength > MAX_VERSION_FRAME_BYTES)
+        ) {
+            val preview = baseHeaderBytes.toHexPreview()
+            throw IllegalStateException(
+                "Unexpected response on version check (header=$preview, len=${baseHeader.payloadLength})",
+            )
+        }
         val totalLen = if (baseHeader.isFragmentedFirst) {
             val totalBytes = readExactly(activeTransport, 4) ?: return null
             AapFrameCodec.decodeTotalLength(totalBytes)
@@ -564,6 +579,13 @@ class AapFramingSession(
             }
             val needed = length - out.size()
             val copyCount = minOf(read, needed)
+            if (_sessionState.value is FramingSessionState.NegotiatingVersion) {
+                versionRxBytes += read
+                val sampleSpace = MAX_VERSION_HEX_SAMPLE_BYTES - versionRxSample.size()
+                if (sampleSpace > 0) {
+                    versionRxSample.write(scratch, 0, minOf(read, sampleSpace))
+                }
+            }
             out.write(scratch, 0, copyCount)
             if (read > copyCount) {
                 pendingReadBuffer = scratch.copyOfRange(copyCount, read)
@@ -588,6 +610,7 @@ class AapFramingSession(
         writeMutex.withLock {
             for (frame in reqFrames) {
                 val wire = AapFrameCodec.encodeFrame(frame.header, frame.payload)
+                onLog(false, "AAP", "TX VERSION_REQUEST v$major.$minor (${wire.size} B): ${wire.toHexPreview()}")
                 if (activeTransport.write(wire) < 0) {
                     throw IllegalStateException("Failed writing VERSION_REQUEST to ${activeTransport.transportName}")
                 }
@@ -628,8 +651,15 @@ class AapFramingSession(
     private fun throwHandshakeTimeoutException(): Nothing {
         val timeoutSeconds = ((handshakeStageTimeoutMs + 500L) / 1_000L).coerceAtLeast(1L)
         val msg = when (_sessionState.value) {
-            is FramingSessionState.NegotiatingVersion ->
-                "Server did not reply to version request (timed out after ${timeoutSeconds}s)"
+            is FramingSessionState.NegotiatingVersion -> {
+                val rx = versionRxBytes
+                if (rx == 0L) {
+                    "Server did not reply to version request (0 B rx, timed out after ${timeoutSeconds}s)"
+                } else {
+                    val sample = versionRxSample.toByteArray().toHexPreview()
+                    "Incomplete version reply ($rx B rx: $sample, timed out after ${timeoutSeconds}s)"
+                }
+            }
             is FramingSessionState.TlsHandshake ->
                 "TLS handshake timed out after ${timeoutSeconds}s"
             else ->
@@ -637,6 +667,8 @@ class AapFramingSession(
         }
         throw IllegalStateException(msg)
     }
+
+    private fun ByteArray.toHexPreview(): String = joinToString(" ") { "%02X".format(it) }
 
     private fun formatSessionError(error: Exception): String {
         val raw = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
@@ -669,5 +701,7 @@ class AapFramingSession(
         const val PRIMARY_AAP_MINOR = 6
         const val FALLBACK_AAP_MAJOR = 1
         const val FALLBACK_AAP_MINOR = 1
+        private const val MAX_VERSION_FRAME_BYTES = 256
+        private const val MAX_VERSION_HEX_SAMPLE_BYTES = 16
     }
 }

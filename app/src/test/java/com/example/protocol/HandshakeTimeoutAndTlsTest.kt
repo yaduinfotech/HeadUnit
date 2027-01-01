@@ -58,7 +58,7 @@ class HandshakeTimeoutAndTlsTest {
                 session.sessionState.first { it is FramingSessionState.Error }
             } as FramingSessionState.Error
             assertEquals(
-                "Server did not reply to version request (timed out after 8s)",
+                "Server did not reply to version request (0 B rx, timed out after 8s)",
                 finalState.message,
             )
             assertTrue(observedReadTimeouts.isNotEmpty())
@@ -159,6 +159,31 @@ class HandshakeTimeoutAndTlsTest {
                 session.sessionState.first { it is FramingSessionState.Error }
             } as FramingSessionState.Error
             assertEquals("Server closed connection during version check", finalState.message)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun unexpectedHeaderDuringVersionCheck_failsImmediately() = runBlocking {
+        val transport = FakeProjectionTransport(
+            onRead = { 0 },
+        )
+        // Simulate non-AAP banner (e.g. "HTTP" = 0x48 0x54 0x54 0x50)
+        transport.enqueueInbound(byteArrayOf(0x48, 0x54, 0x54, 0x50))
+
+        val session = AapFramingSession(
+            handshakeStageTimeoutMs = 8_000L,
+            ensureKeystoreReady = {},
+            sslEngineProvider = { buildClientEngine() },
+        )
+        try {
+            session.start(transport)
+            val finalState = withTimeout(5_000L) {
+                session.sessionState.first { it is FramingSessionState.Error }
+            } as FramingSessionState.Error
+            assertTrue(finalState.message.startsWith("Unexpected response on version check"))
+            assertTrue(finalState.message.contains("48 54 54 50"))
         } finally {
             session.close()
         }
